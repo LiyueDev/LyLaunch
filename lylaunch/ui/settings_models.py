@@ -835,8 +835,11 @@ class _ModelDetailPage:
             self.host._row(cv, k, v, divider=i > 0)
 
         # 运行参数：KV 精度 + 插件侧上下文。这两项直接进 preset，改完要重启引擎。
+        # KV 三段只对「压 KV 换上下文真有用」的模型放开（见 ModelDef.kv_tunable）：
+        # OCR / 翻译是抽取型任务，压 KV 只会掉字段，按模型默认 f16 固定并置灰。
         cvr = self.host._group(self._body_lay, "运行参数")
-        kv_now = prefs.kv_of(spec) or "f16"
+        tunable = bool(spec.kv_tunable)
+        kv_now = (prefs.kv_of(spec) if tunable else (spec.kv_cache or "f16")) or "f16"
         kv_combo = QComboBox()
         kv_combo.setFixedWidth(170)
         kv_combo.setStyleSheet(_COMBO_QSS)
@@ -844,9 +847,17 @@ class _ModelDetailPage:
             kv_combo.addItem(label, key)
         keys = [k for k, _ in _KV_ITEMS]
         kv_combo.setCurrentIndex(keys.index(kv_now) if kv_now in keys else 0)
-        self.host._row(cvr, "KV 精度",
-                       "压缩 KV cache 换上下文；只影响加载时的显存，不换模型文件",
-                       kv_combo, wide_hint=True)
+        if not tunable:
+            # 置灰固定到模型默认；之前手改过的话把覆盖清掉，免得 preset 里还留着旧档
+            kv_combo.setFixedWidth(190)      # 置灰态的留白更宽，170 会把「（默认）」截掉
+            kv_combo.setEnabled(False)
+            kv_combo.setToolTip("这个模型按默认精度加载：抽取型任务不压 KV")
+            if prefs.kv_override(spec.id):
+                prefs.set_kv(spec.id, "")
+        kv_hint = ("压缩 KV cache 换上下文；只影响加载时的显存，不换模型文件"
+                   if tunable else
+                   "这个模型不开放精度调整，按模型默认 f16 加载")
+        self.host._row(cvr, "KV 精度", kv_hint, kv_combo, wide_hint=True)
         self._budget = self.host._hint_label(cvr, "", wide=True)
         kv_combo.currentIndexChanged.connect(
             lambda _i, c=kv_combo: self._on_kv_changed(c.currentData()))
@@ -972,10 +983,11 @@ class _ModelDetailPage:
     def _ctx_choices(self, spec) -> list[int]:
         """可选的插件侧上下文：档位表里不超过该模型天花板的那几档。
 
-        上限直接用模型的 `ctx_max`（Bonsai 原生 262K），所以 4-bit KV 下能看到 128K / 256K；
-        够不够装由下面的「权重 + KV」账单看着办，不在下拉里提前封死。
+        天花板 = `ctx_max`（外部集成那个硬上限）；模型没定 ctx_max 就用它自己的
+        出厂 ctx —— 别把 0 当成「无上限」，否则 OCR（原生 16K）的下拉会列出 256K，
+        真选了不是白吃 KV 就是加载失败。
         """
-        cap = int(spec.ctx_max) or _CTX_STEPS[-1]
+        cap = int(spec.ctx_max) or int(spec.ctx)
         out = [v for v in _CTX_STEPS if v <= cap]
         if not out:
             out = [int(spec.ctx)]
@@ -986,7 +998,13 @@ class _ModelDetailPage:
     def _budget_text(self, kv: str, ctx: int) -> tuple[str, bool]:
         """按实测的 KV 字节数算「权重 + KV」账单；没测过的模型不给假数字。"""
         spec = self._spec
-        if spec is None or not spec.kv_kib:
+        if spec is None:
+            return ("", False)
+        if not spec.kv_tunable:
+            w_gib = (spec.size + spec.mmproj_size) / (1024 ** 3)
+            return (f"按默认 f16 加载：权重 {w_gib:.1f} GiB，上下文 {ctx // 1024}K 的 KV "
+                    "不压（抽取型任务保精度），不计入账", False)
+        if not spec.kv_kib:
             return ("这个模型还没有 KV 开销的实测值，只显示精度与上下文，不给显存账单", False)
         per = int(spec.kv_kib * _KV_FACTOR.get(kv, 1.0))
         kv_gib = ctx * per * 1024 / (1024 ** 3)
@@ -1040,7 +1058,7 @@ class _ModelDetailPage:
 
     def _on_kv_changed(self, kv) -> None:
         spec = self._spec
-        if spec is None:
+        if spec is None or not spec.kv_tunable:   # 置灰的模型不接受改精度
             return
         kv = str(kv or "f16")
         # 选的就是注册表默认值时清掉覆盖，别在 prefs 里留一条"看起来改过"的记录

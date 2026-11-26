@@ -79,6 +79,17 @@ class ModelDef:
     def total_mb(self) -> int:
         return round((self.size + self.mmproj_size) / 1048576)
 
+    @property
+    def kv_tunable(self) -> bool:
+        """这个模型要不要放开 KV 精度三段（f16 / q8_0 / q4_0）。
+
+        判定标准是「压 KV 换上下文」对这个模型是不是真的有用：注册表里已经因为
+        显存放不下而定了 KV 档（``kv_cache``），或者量过每 token 的 KV 开销
+        （``kv_kib``）的，才放开。OCR / 翻译这类抽取型任务压 KV 只会平白掉字段，
+        上下文也没长到需要压，所以按模型默认 f16 固定，界面置灰。
+        """
+        return bool(self.kv_kib or self.kv_cache)
+
     # ---- 兼容旧 ModelSpec 的属性名（doc_engine / 插件沿用） ----
     @property
     def name(self) -> str:
