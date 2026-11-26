@@ -63,6 +63,15 @@ _GROUPS = (("doc", "文本识别专精模型"), ("mt", "多语言翻译专精模
            ("llm", "本地多模态模型"))
 
 
+def _ctx_k(n: int) -> str:
+    """设置页里的上下文一律折成 K（8K / 64K / 125K）。
+
+    只有本地 AI 插件的气泡与状态栏写原始 token 数（4096 / 8192），因为那里要
+    和请求预算逐个对齐；设置页保持旧习惯，数字短、扫一眼就能比。
+    """
+    return f"{int(n) // 1024}K"
+
+
 def _cap_text(spec) -> str:
     return " · ".join(_CAP_TEXT.get(c, c) for c in spec.caps)
 
@@ -825,13 +834,13 @@ class _ModelDetailPage:
                          f" + 视觉投影 {size_text(spec.mmproj_size)}）")
         # 未下载 / 文件缺失的模型只「按默认显示」：参数是灰的，下载完成才允许改。
         ready = bool(installed) and not problem
-        ctx_txt = (f"{registry.effective_ctx(spec):,} tokens"
+        ctx_txt = (f"{_ctx_k(registry.effective_ctx(spec))} tokens"
                    if spec.ctx_tunable else
-                   f"{registry.effective_ctx(spec):,} tokens（出厂默认，不开放调整）")
+                   f"{_ctx_k(registry.effective_ctx(spec))} tokens（出厂默认，不开放调整）")
         if not ready:
-            ctx_txt = (f"{int(spec.ctx):,} tokens（出厂默认，下载后可调整）"
+            ctx_txt = (f"{_ctx_k(spec.ctx)} tokens（出厂默认，下载后可调整）"
                        if spec.ctx_tunable else
-                       f"{int(spec.ctx):,} tokens（出厂默认，不开放调整）")
+                       f"{_ctx_k(spec.ctx)} tokens（出厂默认，不开放调整）")
         ext_cap = int(spec.ctx_max_ext or spec.ctx_max)
         if ext_cap and spec.ctx_tunable and ready:
             # ctx_max_ext = 只压外部那套（12GB 卡拉全局滑块会 OOM 的模型），文案要说清。
@@ -839,10 +848,10 @@ class _ModelDetailPage:
             from .. import config
             label = "外部集成上限" if spec.ctx_max_ext else "外部集成长上下文上限"
             shown = min(ext_cap, int(config.ENGINE_CONTEXT_MAX))
-            ctx_txt += f" · {label} {shown:,}"
+            ctx_txt += f" · {label} {_ctx_k(shown)}"
             if shown < ext_cap:
-                ctx_txt += (f"（原生支持 {ext_cap:,}，"
-                            f"外部滑块最高 {int(config.ENGINE_CONTEXT_MAX):,}）")
+                ctx_txt += (f"（原生支持 {_ctx_k(ext_cap)}，"
+                            f"外部滑块最高 {_ctx_k(config.ENGINE_CONTEXT_MAX)}）")
         items = (("开发者", spec.org or "未标注"), ("大小", size_txt),
                  ("显存", spec.vram or "未标注"), ("内存", spec.ram or "未标注"),
                  ("上下文", ctx_txt), ("能力", _cap_text(spec) or "未标注"),
@@ -899,10 +908,10 @@ class _ModelDetailPage:
                 ctx_combo.setFixedWidth(170)
                 ctx_combo.setStyleSheet(_COMBO_QSS)
                 for v in ctx_choice:
-                    ctx_combo.addItem(f"{v}", v)
+                    ctx_combo.addItem(_ctx_k(v), v)
                 cur_ctx = registry.effective_ctx(spec) if ctx_live else int(spec.ctx)
                 if cur_ctx not in ctx_choice:
-                    ctx_combo.addItem(f"{cur_ctx}", cur_ctx)
+                    ctx_combo.addItem(_ctx_k(cur_ctx), cur_ctx)
                 ctx_combo.setCurrentIndex(ctx_combo.findData(cur_ctx))
                 if not ctx_live:
                     ctx_combo.setEnabled(False)
@@ -1043,7 +1052,7 @@ class _ModelDetailPage:
         kv_gib = ctx * per * 1024 / (1024 ** 3)
         total = w_gib + kv_gib
         head = "按默认 f16 加载 · " if not spec.kv_tunable else ""
-        txt = (f"{head}每 token {per} KiB · 上下文 {ctx} 的 KV 约 {kv_gib:.1f} GiB；"
+        txt = (f"{head}每 token {per} KiB · 上下文 {_ctx_k(ctx)} 的 KV 约 {kv_gib:.1f} GiB；"
                f"权重 {w_gib:.1f} + KV ≈ {total:.1f} GiB")
         try:
             from ..engine.runtime import vram_total_mb
@@ -1111,7 +1120,7 @@ class _ModelDetailPage:
             return
         prefs.set_ctx_plugin(spec.id, int(ctx))
         self._save_presets()
-        self._after_change(f"已保存上下文 {int(ctx)}：点「重启引擎」后按新参数加载")
+        self._after_change(f"已保存上下文 {_ctx_k(ctx)}：点「重启引擎」后按新参数加载")
 
     def _restart_engine(self) -> None:
         from ..engine.manager import EngineManager
