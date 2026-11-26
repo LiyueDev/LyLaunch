@@ -825,8 +825,11 @@ class _ModelDetailPage:
             size_txt += (f"（主模型 {size_text(spec.size)}"
                          f" + 视觉投影 {size_text(spec.mmproj_size)}）")
         ctx_txt = f"{registry.effective_ctx(spec):,} tokens"
-        if spec.ctx_max:
-            ctx_txt += f" · 外部集成长上下文上限 {int(spec.ctx_max):,}"
+        ext_cap = int(spec.ctx_max_ext or spec.ctx_max)
+        if ext_cap:
+            # ctx_max_ext = 只压外部那套（12GB 卡拉全局滑块会 OOM 的模型），文案要说清
+            label = "外部集成上限" if spec.ctx_max_ext else "外部集成长上下文上限"
+            ctx_txt += f" · {label} {ext_cap:,}"
         items = (("开发者", spec.org or "未标注"), ("大小", size_txt),
                  ("显存", spec.vram or "未标注"), ("内存", spec.ram or "未标注"),
                  ("上下文", ctx_txt), ("能力", _cap_text(spec) or "未标注"),

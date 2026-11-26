@@ -54,6 +54,9 @@ class ModelDef:
     jinja: bool = True
     reasoning: str = ""           # "" | "deepseek" → reasoning-format
     ctx_max: int = 0              # 外部集成（长上下文）下的硬上限；0 = 跟随全局滑块
+    # 只给外部集成侧再压一刀的上限（0 = 跟 ctx_max）。用于「12GB 卡上拉到全局滑块会 OOM」
+    # 的模型：Bonsai 在 112K + q8_0 时实测 500（Vulkan 在装 mmproj 时 OOM），64K 才 11.6 GiB。
+    ctx_max_ext: int = 0
     kv_cache: str = ""            # "" | "q8_0" | "q4_0"：压 KV 换上下文
     kv_kib: int = 0               # f16 下每 token 的 KV 开销（KiB）；0 = 未测，界面不给显存预算
     # 要不要在详情页放开 KV 精度三段。默认关（按模型默认 f16 跑）：OCR / 翻译这类
@@ -260,7 +263,9 @@ MODELS: list[ModelDef] = [
         # 天花板 = 原生 262K：f16 下 16K 只用 1GB，q8_0 下 64K 约 2GB，4-bit 下 128K 约 2GB，
         # 12GB 卡能摆到 128K；256K 要 4GB KV（4-bit）+ 7.7GB 权重 ≈ 11.7GB，只有大显存卡吃得下，
         # 界面会按「权重 + KV」账单给黄字警告，让用户自己判断。
-        ctx=8192, ctx_max=262144, kv_kib=64, kv_tunable=True,
+        # 外部集成（dsh）单独压到 64K：实测 112K + q8_0 直接 500——Vulkan 在装 mmproj 那步
+        # OOM（权重 7.7 + KV 3.5 已顶满 12GB）；64K + q8_0 实测能加载（整机 11.6 GiB）。
+        ctx=8192, ctx_max=262144, ctx_max_ext=65536, kv_kib=64, kv_tunable=True,
         ngl=99, jinja=True, reasoning="deepseek",
         sampling={"temperature": 1.0, "top_p": 0.95, "top_k": 20,
                   "min_p": 0, "max_tokens": 4096},
@@ -461,8 +466,10 @@ def effective_ctx(spec: ModelDef, external: bool = False) -> int:
         # 全局档位由用户按显存拉，但每个模型的 KV 开销差得远：VL-8B 每 token
         # 约 140KB，112K 就要 16GB。这里按模型自己的天花板截一刀，避免「设了大
         # 上下文，结果把某个模型加载成 OOM」——那种 500 报错离原因很远，极难查。
-        if spec.ctx_max:
-            return min(ctx, int(spec.ctx_max))
+        # ctx_max_ext 优先：那是「通用上限够、但这块卡上装不下」的模型单独压的刀。
+        cap = int(spec.ctx_max_ext or spec.ctx_max)
+        if cap:
+            return min(ctx, cap)
         return ctx
     from . import prefs
     return int(prefs.ctx_plugin_of(spec))

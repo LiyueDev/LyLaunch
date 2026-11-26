@@ -1391,9 +1391,24 @@ class SettingsWindow(QDialog):
                 pass
         self._render_ext_hint(state)
 
+    def _ext_want_of(self, state: dict) -> int:
+        """这次比较用的「应有上下文」：已加载模型按它自己的外部上限算。
+
+        直接用全局滑块会误报：Bonsai 在 12GB 卡上被 ``ctx_max_ext`` 压到 64K，
+        全局却是 112K，照全局比就会一直提示「设置不一致、点重启」。
+        """
+        model = str(state.get("model") or "")
+        if model:
+            try:
+                from ..engine.registry import effective_ctx, spec_of
+                return int(effective_ctx(spec_of(model), external=True))
+            except Exception:
+                pass
+        return config.load_engine_context()
+
     def _render_ext_hint(self, state: dict) -> None:
         """把上面那份状态渲染成提示文案（同步/异步两条路径共用）。"""
-        want = config.load_engine_context()
+        want = self._ext_want_of(state)
         running = state.get("running")
         if running is None:
             self.ext_hint.setText("正在检测外部引擎状态…")

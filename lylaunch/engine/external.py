@@ -79,11 +79,18 @@ class ExternalEngine(EngineManager):
         由后台线程拿 ``probe=True`` 补上，那时 ``running`` 为 None 表示"还没问到"。
         """
         running = self.running(timeout=timeout) if probe else None
+        model = ""
+        if running:
+            try:                      # 已加载的模型 id：提示文案要按它的实际上限算
+                model = self.client.loaded_id() or ""
+            except Exception:
+                model = ""
         return {
             "running": running,
             "pid": self.pid(),
             "port": self.port,
             "n_ctx": self.loaded_ctx() if running else 0,
+            "model": model,
             "want_ctx": config.load_engine_context(),
             "enabled": config.load_ext_engine(),
         }
