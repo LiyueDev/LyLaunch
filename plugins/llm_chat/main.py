@@ -2054,6 +2054,10 @@ class ModelInfoCard(QFrame):
         self.d_desc = QLabel("")
         self.d_desc.setObjectName("dDesc")
         self.d_desc.setWordWrap(True)
+        # 顶端对齐：高度偶尔算少了，文字也不能上下两头一起被裁（旧版就是居中裁，
+        # 描述的第一行会压在「当前」徽章上、最后一行被切掉半行）
+        self.d_desc.setAlignment(Qt.AlignmentFlag.AlignLeft
+                                 | Qt.AlignmentFlag.AlignTop)
         lay.addWidget(self.d_desc)
 
         self.d_meta = QLabel("")
@@ -2069,8 +2073,7 @@ class ModelInfoCard(QFrame):
         ctx_row.addWidget(ctx_lab)
         self.ctx_combo = QComboBox()
         self.ctx_combo.setObjectName("ctxCombo")
-        for v in (2048, 4096, 8192, 16384):
-            self.ctx_combo.addItem(f"{v}", v)
+        # 档位不写死：每次弹出按该模型的 ctx_max 现生成（Bonsai 才有 32K 以上的档）
         self.ctx_combo.currentIndexChanged.connect(self._on_ctx_changed)
         ctx_row.addWidget(self.ctx_combo, 1)
         lay.addLayout(ctx_row)
@@ -2125,6 +2128,7 @@ class ModelInfoCard(QFrame):
             st0.unpolish(self.d_state)
             st0.polish(self.d_state)
         self.d_desc.setText(spec.note or "—")
+        self._fit_desc()
         bits = [f"{spec.size_mb / 1024:.1f}GB 权重"]
         if spec.mmproj:
             bits.append(f"+{spec.mmproj_size_mb / 1024:.1f}GB 视觉投影")
@@ -2133,14 +2137,18 @@ class ModelInfoCard(QFrame):
             bits.append("会先思考再回答")
         self.d_meta.setText(" · ".join(bits))
 
-        # 上下文：优先用户设置，其次模型默认
+        # 上下文：档位按模型的 ctx_max 现生成，再回填当前值
+        self._fill_ctx(mid)
         ctx = self.panel.dlg.model_ctx(mid)
         idx = self.ctx_combo.findData(ctx)
-        if idx >= 0:
-            self.ctx_combo.blockSignals(True)
-            self.ctx_combo.setCurrentIndex(idx)
-            self.ctx_combo.blockSignals(False)
-        self.ctx_combo.setEnabled(installed)
+        if idx < 0:
+            self.ctx_combo.addItem(f"{ctx}", ctx)
+            idx = self.ctx_combo.count() - 1
+        self.ctx_combo.blockSignals(True)
+        self.ctx_combo.setCurrentIndex(idx)
+        self.ctx_combo.blockSignals(False)
+        # 翻译 / OCR 这类专精模型：档位只有出厂一档，直接不给可点的控件
+        self.ctx_combo.setEnabled(installed and bool(getattr(spec, "ctx_tunable", True)))
 
         self.update_ctx_hint()
         # 下载 / 卸载 / 取消只放这个独立侧边气泡里，不塞进模型行内联
@@ -2180,6 +2188,10 @@ class ModelInfoCard(QFrame):
             st0.polish(self.d_state)
         self.d_meta.setText(f"{size_mb / 1024:.1f}GB")
         self.d_desc.setText(f"由「{owner}」插件使用，在这里只读展示。卸载请到对应插件的设置里操作。")
+        self._fit_desc()
+        self.ctx_combo.blockSignals(True)
+        self.ctx_combo.clear()
+        self.ctx_combo.blockSignals(False)
         self.ctx_combo.setEnabled(False)
         self.ctx_hint.setText("")
         self.act_btn.setVisible(False)
@@ -2239,20 +2251,52 @@ class ModelInfoCard(QFrame):
         e.accept()
 
     # ---------- 交互
+    def _fit_desc(self) -> None:
+        """按气泡实际宽度算描述需要几行——QLabel 的 sizeHint 在窄宽 + wordWrap 下会少算。"""
+        text = self.d_desc.text() or "—"
+        fm = self.d_desc.fontMetrics()
+        need = fm.boundingRect(QRect(0, 0, self.WIDTH - 26, 10000),
+                               int(Qt.TextFlag.TextWordWrap), text).height()
+        self.d_desc.setFixedHeight(max(fm.height(), need))
+
+    def _fill_ctx(self, mid: str) -> None:
+        """按模型的 ctx_max 现生成档位（与设置页 registry.ctx_choices 同一套规则）。
+
+        显示直接写 token 数（2048 / 8192 / 65536），不折成「K」。
+        """
+        self.ctx_combo.blockSignals(True)
+        self.ctx_combo.clear()
+        try:
+            steps = eng.ctx_choices(mid, min_ctx=2048)
+        except Exception:      # noqa: BLE001
+            steps = [2048, 4096, 8192]
+        for v in steps:
+            self.ctx_combo.addItem(f"{v}", v)
+        self.ctx_combo.blockSignals(False)
+
     def update_ctx_hint(self) -> None:
         """上下文选择下方的小字：能放多少字 + 对显存的影响。"""
         val = int(self.ctx_combo.currentData() or 0)
         if val <= 0:
             self.ctx_hint.setText("")
             return
-        tips = {
-            2048: "只够短问答，最省显存",
-            4096: "日常对话够用，显存占用小",
-            8192: "能放中等文档；比 4096 多吃约 0.5GB",
-            16384: "长文档；8B 以上模型在 12GB 卡上会紧",
-        }
+        if val <= 2048:
+            tip = "只够短问答，最省显存"
+        elif val <= 4096:
+            tip = "日常对话够用，显存占用小"
+        elif val <= 16384:
+            tip = "能放中等文档；再往上 KV 明显吃显存"
+        elif val <= 65536:
+            tip = "长文档；8B 以上模型在 12GB 卡上会紧"
+        else:
+            tip = "超长上下文；建议先压 KV 精度，否则容易 OOM"
         words = val * 1.5 / 1000
-        self.ctx_hint.setText(f"约 {words:.0f} 千字上下文 · {tips.get(val, '')}")
+        spec = eng.MODEL_BY_ID.get(self._mid)
+        if spec is not None and not getattr(spec, "ctx_tunable", True):
+            self.ctx_hint.setText(f"按模型默认 {val} 加载 · 这个模型不开放上下文调整")
+            return
+        self.ctx_hint.setText(
+            f"约 {words:.0f} 千字上下文 · {tip} · 改完会重启引擎")
 
     def _on_ctx_changed(self, _i: int) -> None:
         if not self._mid:
@@ -2679,6 +2723,41 @@ class PrepareWorker(QThread):
             self.failed.emit(str(e))
         except Exception as e:  # noqa: BLE001
             self.failed.emit(f"模型启动失败（{type(e).__name__}）：{e}")
+
+
+# 正在重启 18090 的线程。窗口可能先被关掉，线程不能跟着 Python 对象一起被回收
+# （QThread 还在跑时析构 = 崩溃）。这里挂一份模块级引用，跑完自己摘掉。
+_CTX_ALIVE: list["CtxApplyWorker"] = []
+
+
+def _drop_ctx_worker(w) -> None:
+    try:
+        _CTX_ALIVE.remove(w)
+    except ValueError:
+        pass
+
+
+class CtxApplyWorker(QThread):
+    """改完上下文后重启 18090：Router 只在启动时读 models.ini，不重启不生效。"""
+    done = Signal(bool, str)
+
+    def __init__(self, engine: eng.Engine, reload_model: bool = True) -> None:
+        super().__init__()
+        self._engine = engine
+        self._reload = reload_model
+
+    def run(self) -> None:
+        try:
+            mgr = self._engine._mgr
+            # 与设置页同一个入口：重启 + 按新 preset 恢复原来加载着的模型
+            res = mgr.restart(reload_loaded=self._reload)
+            failed = res.get("failed") or []
+            if failed:
+                self.done.emit(False, f"{failed[0][0]} 重新加载失败：{failed[0][1]}")
+                return
+            self.done.emit(True, "")
+        except Exception as e:  # noqa: BLE001
+            self.done.emit(False, f"{type(e).__name__}: {e}")
 
 
 class SwitchWorker(QThread):
@@ -3393,6 +3472,10 @@ class ChatDialog(QDialog):
         self._ai_block: AiBlock | None = None
         self._pending: tuple[str, str, float, int] | None = None   # (正文, 思考, 耗时, tokens)
         self._switcher: SwitchWorker | None = None
+        # 改上下文触发的 Router 重启线程（见 model_ctx_set / CtxApplyWorker）
+        self._ctx_worker: "CtxApplyWorker | None" = None
+        self._ctx_pending: tuple[str, int] | None = None
+        self._ctx_target = ""
         self._dl_dlg: "ModelDownloadDialog | None" = None      # 模型下载独立页
         self._pending_restore = None                          # 待重放的历史会话
         self._manual_stopped = False                          # 用户手动停了引擎（不再自动拉起）
@@ -3469,7 +3552,6 @@ class ChatDialog(QDialog):
         self._think_clock.timeout.connect(self._tick_think)
 
         port = int(self._cfg("port", eng.DEFAULT_PORT) or eng.DEFAULT_PORT)
-        ctx = int(self._cfg("ctx", 0) or 0)      # 0 = 交给模型自己的默认
         mid = str(self._cfg("model_id", eng.DEFAULT_MODEL_ID) or eng.DEFAULT_MODEL_ID)
         # 配置里记的模型可能已经被删掉（用户在文件夹里手动清理过）→ 回退到第一个已安装的，
         # 否则启动只会提示「未下载模型」，用户还得自己去菜单里改
@@ -3480,8 +3562,11 @@ class ChatDialog(QDialog):
                 self._api.settings_set("model_id", mid)
             except Exception:
                 pass
+        # 上下文不再取插件私有 `ctx` 配置：与设置页同一份 model_prefs（见 chat_engine）
+        ctx = eng.model_ctx(mid)
         self.engine = eng.get_engine(_data_dir(), port, ctx, mid)
         self._sync_model_tag()
+        self._refresh_ctx_label()
         # 恢复上次会话：配置里的 id 可能失效（换机/清数据/卸载重装），
         # 失效就回退到"最近一条会话"，并把这个 id 修正回去。
         self._session_id = str(self._cfg("session_id", "") or "")
@@ -3876,6 +3961,13 @@ class ChatDialog(QDialog):
         self.status = QLabel("正在准备模型…")
         self.status.setObjectName("status")
         sb.addWidget(self.status, 1)
+        # 右侧固定显示「上下文 X K · 已用 Y（Z%）」：模型到底按多大的窗在跑，
+        # 用户不用去设置页翻。已用取最近一轮的 prompt_tokens（没 usage 时显示 —）。
+        self.ctx_lab = QLabel("")
+        self.ctx_lab.setObjectName("ctxStat")
+        self.ctx_lab.setAlignment(Qt.AlignmentFlag.AlignRight
+                                  | Qt.AlignmentFlag.AlignVCenter)
+        sb.addWidget(self.ctx_lab)
         # 下载页被退到后台时的入口（平时不占位）：点一下把下载页叫回前台
         self.dl_btn = QPushButton("查看下载进度")
         self.dl_btn.setObjectName("copyBtn")
@@ -4332,6 +4424,8 @@ class ChatDialog(QDialog):
         self._set_dot("dotReady")
         self._save_current()
         self._scroll_bottom()
+        # 生成中改的上下文：本轮已经收尾，现在补跑重启
+        self._apply_deferred_ctx()
         # 窗口开着时也要能自动释放引擎（默认 300s），否则 llama-server 一直占几 GB
         idle = int(self._cfg("idle_release", 300) or 300)
         if idle > 0 and self.engine.ready():
@@ -4969,6 +5063,34 @@ class ChatDialog(QDialog):
             pass
         self._sync_deep_btn()
 
+    def _refresh_ctx_label(self) -> None:
+        """状态栏右侧：模型按多大的上下文窗在跑，最近一轮用了多少。
+
+        上下文**每次直读**偏好（`eng.model_ctx`），不再用 `engine.ctx` 那份
+        对话框创建时的快照 —— 那份在切模型 / 设置页改值后不会更新，状态栏和
+        请求裁剪预算都会停在旧值。
+        """
+        lab = getattr(self, "ctx_lab", None)
+        if lab is None:
+            return
+        try:
+            ctx = int(eng.model_ctx(self.engine.model_id) or 0)
+        except Exception:      # noqa: BLE001
+            ctx = 0
+        if ctx <= 0:
+            lab.setText("")
+            return
+        usage = getattr(self.engine, "last_usage", {}) or {}
+        try:
+            used = int(usage.get("prompt_tokens") or 0)
+        except (TypeError, ValueError):
+            used = 0
+        if used <= 0:
+            lab.setText(f"上下文 {ctx} · 已用 —")
+            return
+        pct = min(100, int(used * 100 / ctx))
+        lab.setText(f"上下文 {ctx} · 已用 {used}（{pct}%）")
+
     # ---------- 深度思考
     def _sync_deep_btn(self) -> None:
         """按当前模型是否会产生思考过程，决定这个开关能不能点。"""
@@ -5032,27 +5154,85 @@ class ChatDialog(QDialog):
         self._sync_model_tag()              # 展开后箭头朝上
 
     def model_ctx(self, mid: str) -> int:
-        """模型实际使用的上下文：用户设置优先，其次清单默认。"""
-        overrides = self._cfg("ctx_overrides", {}) or {}
-        if isinstance(overrides, dict) and mid in overrides:
-            try:
-                return int(overrides[mid])
-            except Exception:
-                pass
-        spec = eng.MODEL_BY_ID.get(mid)
-        return spec.ctx if spec else eng.CTX_DEFAULT
+        """模型实际使用的上下文：与设置页同源（engine/model_prefs.json）。"""
+        return eng.model_ctx(mid)
 
     def model_ctx_set(self, mid: str, val: int) -> None:
-        overrides = dict(self._cfg("ctx_overrides", {}) or {})
-        overrides[mid] = int(val)
+        """写入偏好 → 重写 models.ini → 重启 18090，让新 n_ctx 真正生效。
+
+        Router 只在启动时读 preset，所以「只改内存里的 engine.ctx」不够（旧版就是
+        这么写的，状态栏说「下次切换生效」，实际切换也不生效）。这里改成真正重启；
+        正在生成时不动，等本轮结束再说，免得把对话掐断。
+        """
+        val = int(val)
+        same = mid == self.engine.model_id
+        old = eng.model_ctx(mid)          # 直读偏好，不再看 engine.ctx 那份快照
+        name = getattr(eng.MODEL_BY_ID.get(mid), "name", mid)
+        eng.set_model_ctx(mid, val)
+        if same:
+            self._refresh_ctx_label()
+        if same and old == val:
+            self.status.setText(f"{name} 上下文已是 {val} · 无需重启")
+            return
+        if self._worker is not None and self._worker.isRunning():
+            # 本轮结束后再重启：先记下来，收尾时 _apply_deferred_ctx 补跑
+            self._ctx_pending = (name, val)
+            self.status.setText(f"{name} 上下文已保存为 {val} · 本轮结束后重启引擎生效")
+            return
+        if not same:
+            # 改的不是当前模型：别为了一个还没加载的模型把正在聊的模型拽下来重载，
+            # 只存配置。等它真被选中时按新 preset 加载（或用户手动重启引擎）。
+            self.status.setText(f"{name} 上下文已保存为 {val} · 重启引擎后生效")
+            return
+        self._restart_for_ctx(name, val)
+
+    def _restart_for_ctx(self, name: str, val: int) -> None:
+        # 上一次重启还没结束时不能并发再起一个：两个线程各自 shutdown/start 会把
+        # Router 互杀成孤儿。这里只记「最后一次要的值」，等上一轮收尾再补跑。
+        if self._ctx_worker is not None and self._ctx_worker.isRunning():
+            self._ctx_pending = (name, val)
+            self.status.setText(f"{name} 上下文已保存为 {val} · 上一次重启完成后生效")
+            return
+        self._ctx_pending = None
+        # 只有「模型真在跑」才值得重载；Router 活着但没加载模型时别顺手把 27B 拉起来
+        was_running = False
         try:
-            self._api.settings_set("ctx_overrides", overrides)
+            was_running = bool(self.engine.running)
         except Exception:
-            pass
-        if mid == self.engine.model_id:
-            self.engine.ctx = int(val)      # 下次启动用新值
-            name = eng.MODEL_BY_ID[mid].name
-            self.status.setText(f"{name} 上下文改为 {val} · 下次切换/重开生效")
+            was_running = False
+        self.status.setText(f"{name} 上下文改为 {val} · 正在重启本地引擎…")
+        self._ctx_target = f"{name} · {val}"
+        w = CtxApplyWorker(self.engine, reload_model=was_running)
+        self._ctx_worker = w
+        _CTX_ALIVE.append(w)
+        w.done.connect(self._on_ctx_restarted)
+        w.finished.connect(lambda w=w: _drop_ctx_worker(w))
+        w.start()
+
+    def _apply_deferred_ctx(self) -> None:
+        """把「本轮结束后再生效」的上下文改动补跑掉（见 model_ctx_set 的排队分支）。"""
+        pending = getattr(self, "_ctx_pending", None)
+        if not pending:
+            return
+        if self._ctx_worker is not None and self._ctx_worker.isRunning():
+            return      # 已有重启在跑，交给 _on_ctx_restarted 接着处理
+        self._ctx_pending = None
+        self._restart_for_ctx(*pending)
+
+    def _on_ctx_restarted(self, ok: bool, msg: str) -> None:
+        label = getattr(self, "_ctx_target", "")
+        if not ok:
+            self.status.setText(f"上下文已保存，但引擎重启失败：{msg}")
+            return
+        self._refresh_ctx_label()
+        pending = getattr(self, "_ctx_pending", None)
+        if pending:
+            # 重启期间用户又改过一次：现在补跑最后一次
+            self._ctx_pending = None
+            self._restart_for_ctx(*pending)
+            return
+        self.status.setText(f"上下文已生效 · {label}" if label else "上下文已生效")
+        self._sync_model_tag()
 
     def cancel_model_download(self) -> None:
         """让 SwitchWorker 在下一次进度回调里抛 Cancelled（已下载部分保留，可续传）。"""
@@ -5264,6 +5444,7 @@ class ChatDialog(QDialog):
         mem = self.engine.memory_mb()
         self.status.setText(f"{self.engine.spec.name} 就绪 · 占用约 {mem}MB")
         self._sync_power()
+        self._refresh_ctx_label()       # 换模型后窗口变了，状态栏别停在上一只的数
         self.input.setFocus()
         self._refresh_model_state()
 
@@ -5410,6 +5591,7 @@ class ChatDialog(QDialog):
         self._set_dot("dotReady")
         self._sync_model_tag()
         self._sync_power()
+        self._refresh_ctx_label()
         mem = self.engine.memory_mb()
         self.status.setText(
             f"本地运行中 · 显存/内存占用：{_mem_text(mem)} · 隐私保护：数据不离开本地")
@@ -5560,7 +5742,9 @@ class ChatDialog(QDialog):
         # 默认 1024 对"会思考"的模型太紧：思考部分能把预算吃光，正文只剩
         # 一句「（没有内容）」。抬到 2048 给正文留足空间。
         max_tokens = int(self._cfg("max_tokens", 2048) or 2048)
-        ctx_tokens = int(self.engine.ctx or self.engine.spec.ctx or 8192)
+        # 上下文每次直读偏好：切模型 / 改上下文后预算必须跟着变，不能吃 engine.ctx 旧快照
+        ctx_tokens = int(eng.model_ctx(self.engine.model_id)
+                         or self.engine.spec.ctx or 8192)
         thinking = bool(self._deep_think and self.engine.spec.reasoning) and not no_think
         if thinking:
             # 思考 + 正文共用 max_tokens；给少了正文会被思考吃光只剩一两句
@@ -5638,6 +5822,7 @@ class ChatDialog(QDialog):
         usage = getattr(self.engine, "last_usage", {}) or {}
         tokens = int(usage.get("completion_tokens") or 0)
         self._pending = (full, reasoning, elapsed, tokens)
+        self._refresh_ctx_label()
         if self.typer.idle:      # 队列已吐完，直接收尾；否则等打字机打完
             self._typing_idle()
 
@@ -5778,6 +5963,10 @@ class ChatDialog(QDialog):
                 return
             self._switcher.cancel()
             self._switcher.wait(6000)
+        # 改上下文触发的引擎重启：窗口可以关，但线程不能被析构。等一小会儿，
+        # 还没完就留在 _CTX_ALIVE 里把它跑完（它只动 Router/模型，不碰窗口）。
+        if self._ctx_worker is not None and self._ctx_worker.isRunning():
+            self._ctx_worker.wait(8000)
         self._save_current()
         try:
             self._api.settings_set("session_id", self._session_id)
@@ -5942,6 +6131,7 @@ QPushButton#thinkBtn:hover { color: #2F6BEE; }
 /* 底部单一状态栏（原型 Claude 档 .ph-status：无上边框、10.5px 次要灰） */
 QWidget#statusBar { background: transparent; }
 QLabel#status { font-size: 10.5px; color: #5F6570; }
+QLabel#ctxStat { font-size: 10.5px; color: #8A8F99; }
 
 /* 与 UserBubble 自身 setStyleSheet 保持同值，避免父子样式表级联把气泡底色洗掉 */
 QWidget#userBubble { background: #EDF3FF; border-radius: 12px; }

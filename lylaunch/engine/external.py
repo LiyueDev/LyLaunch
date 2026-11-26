@@ -91,6 +91,7 @@ class ExternalEngine(EngineManager):
             "port": self.port,
             "n_ctx": self.loaded_ctx() if running else 0,
             "model": model,
+            "kv": self.loaded_kv(model) if (running and model) else "",
             "want_ctx": config.load_engine_context(),
             "enabled": config.load_ext_engine(),
         }

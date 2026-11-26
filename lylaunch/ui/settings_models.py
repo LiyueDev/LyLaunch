@@ -38,8 +38,6 @@ _KV_ITEMS = (("f16", "f16 · 最稳（默认）"),
              ("q8_0", "8-bit · q8_0"),
              ("q4_0", "4-bit · q4_0（实验）"))
 _KV_FACTOR = {"f16": 1.0, "q8_0": 0.5, "q4_0": 0.25}   # 相对 f16 的 KV 字节数
-# 插件侧上下文档位：比外部滑块那套（8K–122K）拉得更长，给 Bonsai 这种原生 262K 的模型留口子
-_CTX_STEPS = (8192, 16384, 24576, 32768, 49152, 65536, 98304, 131072, 196608, 262144)
 # 预算框与下拉：设置页没有全局 QComboBox 样式，不单独画的话弹出层是系统深色底
 # （黑底黑字，看着像卡死），这里把框体和列表都按卡片那套浅色画一遍。
 _COMBO_QSS = (
@@ -824,9 +822,11 @@ class _ModelDetailPage:
         if spec.mmproj:
             size_txt += (f"（主模型 {size_text(spec.size)}"
                          f" + 视觉投影 {size_text(spec.mmproj_size)}）")
-        ctx_txt = f"{registry.effective_ctx(spec):,} tokens"
+        ctx_txt = (f"{registry.effective_ctx(spec):,} tokens"
+                   if spec.ctx_tunable else
+                   f"{registry.effective_ctx(spec):,} tokens（出厂默认，不开放调整）")
         ext_cap = int(spec.ctx_max_ext or spec.ctx_max)
-        if ext_cap:
+        if ext_cap and spec.ctx_tunable:
             # ctx_max_ext = 只压外部那套（12GB 卡拉全局滑块会 OOM 的模型），文案要说清
             label = "外部集成上限" if spec.ctx_max_ext else "外部集成长上下文上限"
             ctx_txt += f" · {label} {ext_cap:,}"
@@ -838,62 +838,69 @@ class _ModelDetailPage:
             self.host._row(cv, k, v, divider=i > 0)
 
         # 运行参数：KV 精度 + 插件侧上下文。这两项直接进 preset，改完要重启引擎。
-        # KV 三段只对「压 KV 换上下文真有用」的模型放开（见 ModelDef.kv_tunable）：
-        # OCR / 翻译是抽取型任务，压 KV 只会掉字段，按模型默认 f16 固定并置灰。
-        cvr = self.host._group(self._body_lay, "运行参数")
-        tunable = bool(spec.kv_tunable)
-        kv_now = (prefs.kv_of(spec) if tunable else (spec.kv_cache or "f16")) or "f16"
-        kv_combo = QComboBox()
-        kv_combo.setFixedWidth(170)
-        kv_combo.setStyleSheet(_COMBO_QSS)
-        for key, label in _KV_ITEMS:
-            kv_combo.addItem(label, key)
-        keys = [k for k, _ in _KV_ITEMS]
-        kv_combo.setCurrentIndex(keys.index(kv_now) if kv_now in keys else 0)
-        if not tunable:
-            # 置灰固定到模型默认；之前手改过的话把覆盖清掉，免得 preset 里还留着旧档
-            kv_combo.setFixedWidth(190)      # 置灰态的留白更宽，170 会把「（默认）」截掉
-            kv_combo.setEnabled(False)
-            kv_combo.setToolTip("这个模型按默认精度加载：抽取型任务不压 KV")
-            if prefs.kv_override(spec.id):
-                prefs.set_kv(spec.id, "")
-        kv_hint = ("压缩 KV cache 换上下文；只影响加载时的显存，不换模型文件"
-                   if tunable else
-                   "这个模型不开放精度调整，按模型默认 f16 加载")
-        self.host._row(cvr, "KV 精度", kv_hint, kv_combo, wide_hint=True)
-        self._budget = self.host._hint_label(cvr, "", wide=True)
-        kv_combo.currentIndexChanged.connect(
-            lambda _i, c=kv_combo: self._on_kv_changed(c.currentData()))
+        # 两个开关全关的模型（翻译 / OCR）没有任何可调项：整张「运行参数」卡不出现，
+        # 上下文行也直接没有 —— 专精模型按出厂窗口跑，不给可点的控件。
+        kv_tunable = bool(spec.kv_tunable)
+        ctx_tunable = bool(spec.ctx_tunable)
+        if not ctx_tunable and prefs.ctx_plugin_override(spec.id):
+            # 旧版本可能留过覆盖：清掉，panel / preset 回到出厂值
+            prefs.set_ctx_plugin(spec.id, None)
+        if kv_tunable or ctx_tunable:
+            cvr = self.host._group(self._body_lay, "运行参数")
+            kv_now = (prefs.kv_of(spec) if kv_tunable else (spec.kv_cache or "f16")) or "f16"
+            kv_combo = QComboBox()
+            kv_combo.setFixedWidth(170)
+            kv_combo.setStyleSheet(_COMBO_QSS)
+            for key, label in _KV_ITEMS:
+                kv_combo.addItem(label, key)
+            keys = [k for k, _ in _KV_ITEMS]
+            kv_combo.setCurrentIndex(keys.index(kv_now) if kv_now in keys else 0)
+            if not kv_tunable:
+                # 置灰固定到模型默认；之前手改过的话把覆盖清掉，免得 preset 里还留着旧档
+                kv_combo.setFixedWidth(190)      # 置灰态的留白更宽，170 会把「（默认）」截掉
+                kv_combo.setEnabled(False)
+                kv_combo.setToolTip("这个模型按默认精度加载：抽取型任务不压 KV")
+                if prefs.kv_override(spec.id):
+                    prefs.set_kv(spec.id, "")
+            kv_hint = ("压缩 KV cache 换上下文；只影响加载时的显存，不换模型文件"
+                       if kv_tunable else
+                       "这个模型不开放精度调整，按模型默认 f16 加载")
+            self.host._row(cvr, "KV 精度", kv_hint, kv_combo, wide_hint=True)
+            self._budget = self.host._hint_label(cvr, "", wide=True)
+            kv_combo.currentIndexChanged.connect(
+                lambda _i, c=kv_combo: self._on_kv_changed(c.currentData()))
 
-        ctx_choice = self._ctx_choices(spec)
-        ctx_combo = QComboBox()
-        ctx_combo.setFixedWidth(170)
-        ctx_combo.setStyleSheet(_COMBO_QSS)
-        for v in ctx_choice:
-            ctx_combo.addItem(f"{v // 1024}K", v)
-        cur_ctx = registry.effective_ctx(spec)
-        if cur_ctx not in ctx_choice:
-            ctx_combo.addItem(f"{cur_ctx // 1024}K", cur_ctx)
-        ctx_combo.setCurrentIndex(ctx_combo.findData(cur_ctx))
-        self.host._row(cvr, "插件侧上下文",
-                       "本地 AI / 翻译 / OCR 那套 Router（18090）按这个值加载",
-                       ctx_combo, divider=True, wide_hint=True)
-        ctx_combo.currentIndexChanged.connect(
-            lambda _i, c=ctx_combo: self._on_ctx_changed(c.currentData()))
+            ctx_combo = None
+            if ctx_tunable:
+                ctx_choice = self._ctx_choices(spec)
+                ctx_combo = QComboBox()
+                ctx_combo.setFixedWidth(170)
+                ctx_combo.setStyleSheet(_COMBO_QSS)
+                for v in ctx_choice:
+                    ctx_combo.addItem(f"{v}", v)
+                cur_ctx = registry.effective_ctx(spec)
+                if cur_ctx not in ctx_choice:
+                    ctx_combo.addItem(f"{cur_ctx}", cur_ctx)
+                ctx_combo.setCurrentIndex(ctx_combo.findData(cur_ctx))
+                self.host._row(cvr, "插件侧上下文",
+                               "本地 AI / 翻译 / OCR 那套 Router（18090）按这个值加载",
+                               ctx_combo, divider=True, wide_hint=True)
+                ctx_combo.currentIndexChanged.connect(
+                    lambda _i, c=ctx_combo: self._on_ctx_changed(c.currentData()))
 
-        restart = QPushButton("重启引擎")
-        restart.setFixedSize(_BTN_W, _BTN_H)
-        restart.setStyleSheet(_GHOST_QSS)
-        restart.setCursor(Qt.CursorShape.PointingHandCursor)
-        restart.setToolTip("重启本地推理 Router（18090），让新的 ctx / KV 生效")
-        restart.clicked.connect(lambda _=False: self._restart_engine())
-        self.host._row(cvr, "生效", "改完先写进 preset，再重启 Router 才会按新参数加载",
-                       restart, divider=True, wide_hint=True)
-        self._effort = self.host._hint_label(cvr, "", wide=True)
+            restart = QPushButton("重启引擎")
+            restart.setFixedSize(_BTN_W, _BTN_H)
+            restart.setStyleSheet(_GHOST_QSS)
+            restart.setCursor(Qt.CursorShape.PointingHandCursor)
+            restart.setToolTip("重启本地推理 Router（18090），让新的 ctx / KV 生效")
+            restart.clicked.connect(lambda _=False: self._restart_engine())
+            self.host._row(cvr, "生效", "改完先写进 preset，再重启 Router 才会按新参数加载",
+                           restart, divider=True, wide_hint=True)
+            self._effort = self.host._hint_label(cvr, "", wide=True)
 
-        self._kv_combo = kv_combo
-        self._ctx_combo = ctx_combo
-        self._refresh_budget()
+            self._kv_combo = kv_combo
+            self._ctx_combo = ctx_combo
+            self._refresh_budget()
 
         if spec.points:
             cvs = self.host._group(self._body_lay, "说明")
@@ -984,19 +991,8 @@ class _ModelDetailPage:
 
     # ---------- 运行参数（KV 精度 / 上下文）
     def _ctx_choices(self, spec) -> list[int]:
-        """可选的插件侧上下文：档位表里不超过该模型天花板的那几档。
-
-        天花板 = `ctx_max`（外部集成那个硬上限）；模型没定 ctx_max 就用它自己的
-        出厂 ctx —— 别把 0 当成「无上限」，否则 OCR（原生 16K）的下拉会列出 256K，
-        真选了不是白吃 KV 就是加载失败。
-        """
-        cap = int(spec.ctx_max) or int(spec.ctx)
-        out = [v for v in _CTX_STEPS if v <= cap]
-        if not out:
-            out = [int(spec.ctx)]
-        if int(spec.ctx) <= cap and int(spec.ctx) not in out:
-            out.append(int(spec.ctx))
-        return sorted(out)
+        """可选的插件侧上下文：8K 起，上限走注册表那套共同规则（见 registry.ctx_choices）。"""
+        return registry.ctx_choices(spec, min_ctx=8192)
 
     def _budget_text(self, kv: str, ctx: int) -> tuple[str, bool]:
         """按实测的 KV 字节数算「权重 + KV」账单；没测过的模型不给假数字。"""
@@ -1012,7 +1008,7 @@ class _ModelDetailPage:
         kv_gib = ctx * per * 1024 / (1024 ** 3)
         total = w_gib + kv_gib
         head = "按默认 f16 加载 · " if not spec.kv_tunable else ""
-        txt = (f"{head}每 token {per} KiB · 上下文 {ctx // 1024}K 的 KV 约 {kv_gib:.1f} GiB；"
+        txt = (f"{head}每 token {per} KiB · 上下文 {ctx} 的 KV 约 {kv_gib:.1f} GiB；"
                f"权重 {w_gib:.1f} + KV ≈ {total:.1f} GiB")
         try:
             from ..engine.runtime import vram_total_mb
@@ -1072,9 +1068,11 @@ class _ModelDetailPage:
         spec = self._spec
         if spec is None or not ctx:
             return
+        if not getattr(spec, "ctx_tunable", True):   # 专精模型：没有可调入口，也不写覆盖
+            return
         prefs.set_ctx_plugin(spec.id, int(ctx))
         self._save_presets()
-        self._after_change(f"已保存上下文 {int(ctx) // 1024}K：点「重启引擎」后按新参数加载")
+        self._after_change(f"已保存上下文 {int(ctx)}：点「重启引擎」后按新参数加载")
 
     def _restart_engine(self) -> None:
         from ..engine.manager import EngineManager
@@ -1085,15 +1083,22 @@ class _ModelDetailPage:
             return
         self._save_presets()
         try:
-            mgr.shutdown()
-            mgr.start()
+            res = mgr.restart(reload_loaded=True)
         except Exception as exc:   # noqa: BLE001
             _t.show_warning(self.host, "重启失败", f"{exc}")
             return
         if self._effort is not None:
-            self._effort.setText(
-                "引擎已重启，按新参数加载；本地 AI 下次发消息直接用新窗口。"
-                "（外部集成那套要在「外部集成」页点重启才吃新值）")
+            reloaded = [registry.spec_of(m).display for m in res.get("reloaded", [])]
+            failed = res.get("failed", [])
+            if failed:
+                self._effort.setText(
+                    f"引擎已重启，但 {failed[0][0]} 重新加载失败：{failed[0][1]}")
+            elif reloaded:
+                self._effort.setText(
+                    f"引擎已重启 · {' / '.join(reloaded)} 已按新参数重新加载")
+            else:
+                self._effort.setText(
+                    "引擎已重启 · 当前没有驻留模型，下次使用时按新参数加载")
 
     def _open_dir(self) -> None:
         """这一页只负责打开目录；失败提示借列表页那行字（它一直存在）。"""

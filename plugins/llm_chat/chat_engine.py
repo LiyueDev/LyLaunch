@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Iterator
 
 from lylaunch.engine import downloads as _dl
+from lylaunch.engine import prefs as _prefs
 from lylaunch.engine import registry as _reg
 from lylaunch.engine.client import EngineError, ModelNotInstalled  # noqa: F401
 from lylaunch.engine.manager import EngineManager
@@ -223,3 +224,30 @@ def shutdown_all() -> None:
                 mgr.unload(if_model=one)
     except Exception:
         pass
+
+
+# ---------------------------------------------------------------- 上下文（单一权威）
+# 0.39.6：上下文不再由插件自己存 ``ctx_overrides``，一律读写 ``engine/model_prefs.json``
+# ——设置页「模型详细设置 → 插件侧上下文」与这里必须是同一个数，否则 UI 显示 64K、
+# 引擎按 16K 加载（或反过来），报 400 时没人知道该信谁。
+def ctx_choices(mid: str, min_ctx: int = 2048) -> list[int]:
+    """该模型在气泡下拉里能选的上下文档位（按 ctx_max 生成）。"""
+    spec = _reg.MODEL_BY_ID.get(mid)
+    if spec is None:
+        return [min_ctx, 2 * min_ctx]
+    return _reg.ctx_choices(spec, min_ctx=min_ctx)
+
+
+def model_ctx(mid: str) -> int:
+    """该模型当前插件侧上下文：用户设置优先，否则出厂值（已被 ctx_max 截过）。"""
+    spec = _reg.MODEL_BY_ID.get(mid) or _reg.MODEL_BY_ID.get(DEFAULT_MODEL_ID)
+    return _prefs.ctx_plugin_of(spec)
+
+
+def set_model_ctx(mid: str, val: int) -> None:
+    """写入偏好并立刻重写 models.ini（真正生效还要重启 18090，见 UI 的提示）。"""
+    spec = _reg.MODEL_BY_ID.get(mid)
+    if spec is None:
+        return
+    _prefs.set_ctx_plugin(spec.id, int(val))
+    _reg.write_preset()

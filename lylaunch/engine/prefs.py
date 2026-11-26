@@ -77,8 +77,23 @@ def kv_of(spec) -> str:
     return kv_override(spec.id) or (spec.kv_cache or "")
 
 
+def ctx_plugin_override(mid: str) -> int:
+    """用户显式选过的插件侧上下文；没设置 = 0（≠ 出厂值）。"""
+    try:
+        raw = _entry(mid).get("ctx_plugin")
+        return int(raw) if raw is not None else 0
+    except (TypeError, ValueError):
+        return 0
+
+
 def ctx_plugin_of(spec) -> int:
-    """插件侧上下文：用户覆盖优先，且必须被 ctx_max 截一刀。"""
+    """插件侧上下文：用户覆盖优先，且必须被 ctx_max 截一刀。
+
+    ``ctx_tunable=False`` 的专精模型（翻译 / OCR）直接回出厂值：它们的 UI 上没有
+    可调入口，旧版本留下的覆盖也不能再影响 preset。
+    """
+    if not getattr(spec, "ctx_tunable", True):
+        return max(2048, int(spec.ctx))
     raw = _entry(spec.id).get("ctx_plugin")
     try:
         ctx = int(raw)
@@ -86,6 +101,9 @@ def ctx_plugin_of(spec) -> int:
         ctx = int(spec.ctx)
     if spec.ctx_max:
         ctx = min(ctx, int(spec.ctx_max))
+    native = int(getattr(spec, "ctx_native", 0) or 0)
+    if native:
+        ctx = min(ctx, native)      # Router 会把超过原生窗口的值夹回去，别在界面报假的
     return max(2048, ctx)
 
 

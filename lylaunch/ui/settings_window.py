@@ -1406,6 +1406,18 @@ class SettingsWindow(QDialog):
                 pass
         return config.load_engine_context()
 
+    def _ext_want_kv_of(self, state: dict) -> str:
+        """已加载模型「应该用的」KV 精度（"" = f16）：与 preset 同源。"""
+        model = str(state.get("model") or "")
+        if not model:
+            return ""
+        try:
+            from ..engine import prefs
+            from ..engine.registry import spec_of
+            return prefs.kv_of(spec_of(model)) or ""
+        except Exception:
+            return ""
+
     def _render_ext_hint(self, state: dict) -> None:
         """把上面那份状态渲染成提示文案（同步/异步两条路径共用）。"""
         want = self._ext_want_of(state)
@@ -1415,13 +1427,27 @@ class SettingsWindow(QDialog):
             self.ext_hint.set_color(None)
         elif running:
             ctx = state.get("n_ctx") or 0
-            if ctx and ctx != want:
+            kv_now = str(state.get("kv") or "")
+            kv_want = self._ext_want_kv_of(state)
+            ctx_bad = bool(ctx and ctx != want)
+            # KV 只有一个值（不分侧），但 Router 只在启动时读 preset：设置页改完
+            # 没重启，进程里还是旧精度。这里跟 n_ctx 一样做一致性检查，别让它静默漂移。
+            kv_bad = bool(state.get("model")) and kv_now != kv_want
+            if ctx_bad or kv_bad:
+                reasons = []
+                if ctx_bad:
+                    reasons.append(f"设置 {_ctx_text(want)}")
+                if kv_bad:
+                    reasons.append(
+                        f"KV 设置 {kv_want or 'f16'} / 已加载 {kv_now or 'f16'}")
                 self.ext_hint.setText(
                     f"运行中 · pid {state['pid']} · 已加载 {_ctx_text(ctx)}"
-                    f"（设置是 {_ctx_text(want)}），点「重启」让它按新值加载")
+                    f"（{'，'.join(reasons)}），点「重启」让它按新值加载")
                 self.ext_hint.set_color(_t.WARNING)
             else:
                 tail = f" · n_ctx {_ctx_text(ctx)}" if ctx else ""
+                if state.get("model"):
+                    tail += f" · KV {kv_now or 'f16'}"
                 self.ext_hint.setText(
                     f"运行中 · pid {state['pid']} · 端口 {state['port']}{tail} · 插件暂停使用本地模型")
                 self.ext_hint.set_color(_t.SUCCESS)
@@ -1432,7 +1458,8 @@ class SettingsWindow(QDialog):
         else:
             self.ext_hint.setText("已关闭 · 插件可以正常用本地模型；dsh 现在连不上（Connection error）")
             self.ext_hint.set_color(None)
-        self.ext_proc_hint.setText("「重启」按当前上下文重新加载；「结束」只收掉外部引擎，不影响主程序")
+        self.ext_proc_hint.setText(
+            "「重启」按当前上下文 / KV 重新加载；「结束」只收掉外部引擎，不影响主程序")
 
     def _on_ext_engine(self, checked: bool) -> None:
         if not checked:

@@ -57,12 +57,20 @@ class ModelDef:
     # 只给外部集成侧再压一刀的上限（0 = 跟 ctx_max）。用于「12GB 卡上拉到全局滑块会 OOM」
     # 的模型：Bonsai 在 112K + q8_0 时实测 500（Vulkan 在装 mmproj 时 OOM），64K 才 11.6 GiB。
     ctx_max_ext: int = 0
+    # 模型自己训练时的原生窗口（0 = 没这个限制，跟 ctx_max 走）。Router 会把超过原生值
+    # 的 --ctx-size 悄悄夹回去（LFM2.5 写 131072、实际按 128000 加载），界面就会一直
+    # 显示「设置 131072 / 已加载 128000 不一致」。有这个字段就按它截，两边同源。
+    ctx_native: int = 0
     kv_cache: str = ""            # "" | "q8_0" | "q4_0"：压 KV 换上下文
     kv_kib: int = 0               # f16 下每 token 的 KV 开销（KiB）；0 = 未测，界面不给显存预算
     # 要不要在详情页放开 KV 精度三段。默认关（按模型默认 f16 跑）：OCR / 翻译这类
     # 抽取型任务压 KV 只会掉字段，上下文也没长到需要压。只在「压 KV 真能换来跑得动
     # 的长上下文」的模型上单独开：Bonsai（262K 靠压 KV 才装得下）、VL-8B（64K 已按 q8_0 定档）。
     kv_tunable: bool = False
+    # 要不要在详情页 / 插件气泡里放开「插件侧上下文」调整。默认开；翻译、OCR 这类
+    # 专精模型按出厂窗口跑就够（它们不做长对话，调大只是白吃 KV），关掉后 UI 不出现
+    # 可点的上下文控件，preset 也一律用 spec.ctx，忽略 model_prefs 里的旧覆盖。
+    ctx_tunable: bool = True
     # 请求默认采样（进请求体，不进 INI）
     sampling: dict = field(default_factory=dict)
     # 能力与文案
@@ -121,7 +129,8 @@ MODELS: list[ModelDef] = [
         # 上下文：GGUF 头部 `qwen35.context_length = 262144`（板 24 层 / 2 KV 头 / 64 维），
         # 出厂只给 16K 是因为单页识别用不到；整本 PDF 要连页读时才需要往上拉。
         # KV 固定 f16（kv_tunable=False）：24*2*64*2*2 B ≈ 12 KiB/token，256K 才 3 GiB，压它没意义。
-        ctx=16384, ctx_max=262144, kv_kib=12, ngl=99, jinja=True,
+        # 上下文也固定（ctx_tunable=False）：单页 / 连页识别都在 16K 内，别在设置里给可调入口。
+        ctx=16384, ctx_max=262144, kv_kib=12, ctx_tunable=False, ngl=99, jinja=True,
         sampling={"temperature": 0, "top_p": 0.8, "repeat_penalty": 1.05, "max_tokens": 4096},
         caps=("vision", "ocr"),
         prompt=PROMPT_XIAOMI, dialect="xiaomi",
@@ -143,7 +152,8 @@ MODELS: list[ModelDef] = [
         display="Hy-MT2 7B",
         file="Hy-MT2-7B-Q4_K_M.gguf", size=4960000000,
         repos=("Tencent-Hunyuan/Hy-MT2-7B-GGUF",),
-        ctx=8192, ngl=99, jinja=True,
+        # 翻译是抽取型任务：按出厂 8K 跑就够，设置里不给上下文 / KV 可调入口
+        ctx=8192, ctx_tunable=False, ngl=99, jinja=True,
         sampling={"temperature": 0.7, "top_p": 1.0, "top_k": -1,
                   "repeat_penalty": 1.0, "max_tokens": 4096},
         caps=("text", "translate"),
@@ -162,7 +172,8 @@ MODELS: list[ModelDef] = [
         mmproj="mmproj-F16.gguf", mmproj_size=204987079,
         repos=("Abiray/OvisOCR2-GGUF",),
         # 同 Qwen3.5-0.8B 基座，上下文按同族口径放到 262144；KV 12 KiB/token（f16 固定）
-        ctx=16384, ctx_max=262144, kv_kib=12, ngl=99, jinja=True,
+        # 上下文同样固定：OCR 不做长对话，设置里不给可调入口
+        ctx=16384, ctx_max=262144, kv_kib=12, ctx_tunable=False, ngl=99, jinja=True,
         sampling={"temperature": 0, "top_p": 0.8, "repeat_penalty": 1.05, "max_tokens": 8192},
         caps=("vision", "ocr"),
         prompt=PROMPT_OVISOCR2, dialect="ovisocr2",
@@ -186,7 +197,8 @@ MODELS: list[ModelDef] = [
         file="Hy-MT2-1.8B-Q4_K_M.gguf", size=1133080448,
         sha256="dc5f44fcf1fa496ee7ad725982c0c8c553a4de00259b53af84c4b89fb0c06699",
         repos=("Tencent-Hunyuan/Hy-MT2-1.8B-GGUF", "vipnet/Hy-MT2-1.8B-GGUF"),
-        ctx=8192, ngl=99, jinja=True,
+        # 翻译是抽取型任务：按出厂 8K 跑就够，设置里不给上下文 / KV 可调入口
+        ctx=8192, ctx_tunable=False, ngl=99, jinja=True,
         sampling={"temperature": 0.7, "top_p": 0.6, "top_k": 20,
                   "repeat_penalty": 1.05, "min_p": 0},
         caps=("text", "translate"),
@@ -311,7 +323,7 @@ MODELS: list[ModelDef] = [
         # 128K 也只要 1.5 GiB，权重 4.96 + 视觉投影 0.86 ≈ 5.8 GiB，合计 7.4 GiB。
         # 压 KV 省不下多少、还要冒 MoE 发散风险，所以 kv_tunable 保持 False（置灰 f16），
         # kv_kib 只用来在账单里报数。
-        ctx=32768, ctx_max=131072, kv_kib=12, ngl=99, jinja=True, reasoning="deepseek",
+        ctx=32768, ctx_max=131072, ctx_native=128000, kv_kib=12, ngl=99, jinja=True, reasoning="deepseek",
         sampling={"temperature": 0.2, "top_k": 80, "repeat_penalty": 1.05,
                   "max_tokens": 4096},
         caps=("text", "chat", "thinking"),
@@ -446,6 +458,45 @@ def model_files_problem(spec: ModelDef) -> str:
 
 
 # ---------------------------------------------------------------- preset INI
+# 插件 / 设置页共用的上下文档位。前两档只给本地 AI 的短问答用，设置页从 8K 起显示。
+CTX_STEPS = (2048, 4096, 8192, 16384, 24576, 32768, 49152, 65536,
+             98304, 131072, 196608, 262144)
+
+
+def ctx_cap(spec: ModelDef, external: bool = False) -> int:
+    """这个模型真正能加载的最大上下文（0 = 没有上限，跟全局走）。
+
+    把三把刀收在一处：``ctx_max``（外部长上下文硬上限）、``ctx_native``（模型原生
+    窗口，Router 会静默夹回去）、``ctx_max_ext``（只在外部侧生效、针对显存再压一刀）。
+    """
+    caps = [c for c in (int(spec.ctx_max), int(spec.ctx_native)) if c > 0]
+    if external and int(spec.ctx_max_ext) > 0:
+        caps.append(int(spec.ctx_max_ext))
+    return min(caps) if caps else 0
+
+
+def ctx_choices(spec: ModelDef, min_ctx: int = 0) -> list[int]:
+    """该模型可选的上下文档位：不超过它天花板（``ctx_max``，没定就用出厂 ``ctx``）。
+
+    为什么不用「没定上限就当 262K」：OCR 这类模型原生只有 16K，列到 256K 只会让
+    用户选出一个加载失败或白吃显存的档。设置页传 ``min_ctx=8192``，本地 AI 的
+    气泡下拉从 ``min_ctx=2048`` 起，短问答也留着小档。
+
+    ``ctx_tunable=False`` 的专精模型只返回出厂一档：UI 据此不画可调控件。
+    """
+    if not getattr(spec, "ctx_tunable", True):
+        return [int(spec.ctx)]
+    cap = ctx_cap(spec) or int(spec.ctx)
+    out = [v for v in CTX_STEPS if v <= cap and v >= min_ctx]
+    factory = int(spec.ctx)
+    if min_ctx <= factory <= cap and factory not in out:
+        out.append(factory)
+    native = int(getattr(spec, "ctx_native", 0))
+    if native and min_ctx <= native <= cap and native not in out:
+        out.append(native)      # 原生窗口本身也是合法一档（128000 这种非整数档）
+    return sorted(out) or [factory]
+
+
 def effective_ctx(spec: ModelDef, external: bool = False) -> int:
     """该模型实际使用的上下文窗口。
 
@@ -457,6 +508,10 @@ def effective_ctx(spec: ModelDef, external: bool = False) -> int:
       就回落到模型出厂值：翻译 / OCR / 本地 AI 的请求都短，跟着调到 64K 只会白吃
       KV cache，还可能让加载失败。
     """
+    if not getattr(spec, "ctx_tunable", True):
+        # 翻译 / OCR 这类专精模型两套 Router 都用出厂窗口：它们不做长对话，
+        # 跟着全局滑块拉到 112K 只会白吃 KV（翻译 7B 那档甚至直接 OOM）。
+        return int(spec.ctx)
     if external:
         try:
             from .. import config
@@ -467,7 +522,7 @@ def effective_ctx(spec: ModelDef, external: bool = False) -> int:
         # 约 140KB，112K 就要 16GB。这里按模型自己的天花板截一刀，避免「设了大
         # 上下文，结果把某个模型加载成 OOM」——那种 500 报错离原因很远，极难查。
         # ctx_max_ext 优先：那是「通用上限够、但这块卡上装不下」的模型单独压的刀。
-        cap = int(spec.ctx_max_ext or spec.ctx_max)
+        cap = ctx_cap(spec, external=True)
         if cap:
             return min(ctx, cap)
         return ctx
@@ -499,10 +554,10 @@ def render_preset(external: bool = False) -> str:
         lines.append(f"ctx-size = {effective_ctx(spec, external)}")
         lines.append(f"n-gpu-layers = {spec.ngl}")
         lines.append(f"jinja = {'true' if spec.jinja else 'false'}")
-        # KV 量化：外部那套认注册表默认（VL-8B 固定 q8_0），插件那套只认用户显式设置——
-        # 翻译 / OCR 是抽取型任务，压 KV 换不来空间，只会平白引入精度风险。
+        # KV 量化：两套 Router 共用同一个值（用户覆盖 → 注册表默认）。不再按侧分叉 ——
+        # 分叉会让设置页显示 q8_0、插件实际却按 f16 加载（VL-8B 就踩过）。
         from . import prefs
-        kv = prefs.kv_of(spec) if external else prefs.kv_override(spec.id)
+        kv = prefs.kv_of(spec)
         if kv and kv != "f16":
             lines.append(f"cache-type-k = {kv}")
             lines.append(f"cache-type-v = {kv}")

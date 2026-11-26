@@ -322,6 +322,72 @@ class EngineManager:
         pid = self._read_pid()
         return pid if pid and pid_alive(pid) else 0
 
+    def restart(self, reload_loaded: bool = False, progress=None) -> dict:
+        """重启 Router，并把「重启前已经加载的模型」按新 preset 重新加载。
+
+        设置页和本地 AI 插件以前各写一套重启：一个只重启、一个还重载当前模型，
+        用户看到的行为不一样。这里收成一个入口：谁调都用同一套语义 ——
+        重启后尽量恢复重启前的驻留状态（显存不够时 reload 失败会如实返回）。
+        """
+        ids: list[str] = []
+        if reload_loaded:
+            try:
+                ids = list(self.loaded_ids())
+            except Exception:
+                ids = []
+        self.shutdown()
+        self.start(progress)
+        reloaded: list[str] = []
+        failed: list[tuple[str, str]] = []
+        for mid in ids:
+            try:
+                self.ensure_model(mid, progress)
+                reloaded.append(mid)
+            except Exception as e:      # noqa: BLE001 —— 单个模型 OOM 不该挡住整个重启
+                failed.append((mid, str(e)))
+        return {"reloaded": reloaded, "failed": failed}
+
+    def loaded_kv(self, mid: str = "") -> str:
+        """已加载模型实际用的 KV 精度（"" = f16）。
+
+        Router 的 /props 不暴露 cache-type，但启动时会把它自己的加载参数逐行打进
+        日志（``load:   --cache-type-k`` / 下一行 ``load:   q8_0``）。只解析最近一次
+        加载某个模型的那一段，读不到就返回 ""（按 f16 算）。
+        """
+        mid = mid or ""
+        try:
+            lines = self._log_path().read_text(
+                encoding="utf-8", errors="ignore").splitlines()
+        except Exception:
+            return ""
+        args: list[str] = []
+        for line in lines:
+            pos = line.find("load:")
+            if pos < 0:
+                continue
+            args.append(line[pos + 5:].strip())
+        if not mid:
+            return ""
+        start = -1
+        for i in range(len(args) - 1):
+            if args[i] == "--alias" and args[i + 1] == mid:
+                start = i
+        if start < 0:
+            return ""
+        kv = ""
+        j = start + 2
+        while j < len(args) - 1:
+            if args[j] == "--alias":
+                break               # 进入下一个模型的加载块
+            if args[j] == "--cache-type-k":
+                kv = args[j + 1]
+                j += 2
+            elif args[j].startswith("--"):
+                j += 2
+            else:
+                j += 1
+        return "" if kv in ("f16", "f16_kv") else kv
+
     def loaded_ctx(self) -> int:
         """已加载模型的实际 n_ctx（用来证明"改动真的生效了"）；读不到返回 0。"""
         try:
