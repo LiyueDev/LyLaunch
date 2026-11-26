@@ -1000,17 +1000,16 @@ class _ModelDetailPage:
         spec = self._spec
         if spec is None:
             return ("", False)
-        if not spec.kv_tunable:
-            w_gib = (spec.size + spec.mmproj_size) / (1024 ** 3)
-            return (f"按默认 f16 加载：权重 {w_gib:.1f} GiB，上下文 {ctx // 1024}K 的 KV "
-                    "不压（抽取型任务保精度），不计入账", False)
+        w_gib = (spec.size + spec.mmproj_size) / (1024 ** 3)
         if not spec.kv_kib:
+            if not spec.kv_tunable:
+                return (f"按默认 f16 加载：权重 {w_gib:.1f} GiB；KV 走默认 f16、不可压", False)
             return ("这个模型还没有 KV 开销的实测值，只显示精度与上下文，不给显存账单", False)
         per = int(spec.kv_kib * _KV_FACTOR.get(kv, 1.0))
         kv_gib = ctx * per * 1024 / (1024 ** 3)
-        w_gib = (spec.size + spec.mmproj_size) / (1024 ** 3)
         total = w_gib + kv_gib
-        txt = (f"每 token {per} KiB · 上下文 {ctx // 1024}K 的 KV 约 {kv_gib:.1f} GiB；"
+        head = "按默认 f16 加载 · " if not spec.kv_tunable else ""
+        txt = (f"{head}每 token {per} KiB · 上下文 {ctx // 1024}K 的 KV 约 {kv_gib:.1f} GiB；"
                f"权重 {w_gib:.1f} + KV ≈ {total:.1f} GiB")
         try:
             from ..engine.runtime import vram_total_mb

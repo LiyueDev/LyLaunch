@@ -56,6 +56,10 @@ class ModelDef:
     ctx_max: int = 0              # 外部集成（长上下文）下的硬上限；0 = 跟随全局滑块
     kv_cache: str = ""            # "" | "q8_0" | "q4_0"：压 KV 换上下文
     kv_kib: int = 0               # f16 下每 token 的 KV 开销（KiB）；0 = 未测，界面不给显存预算
+    # 要不要在详情页放开 KV 精度三段。默认关（按模型默认 f16 跑）：OCR / 翻译这类
+    # 抽取型任务压 KV 只会掉字段，上下文也没长到需要压。只在「压 KV 真能换来跑得动
+    # 的长上下文」的模型上单独开：Bonsai（262K 靠压 KV 才装得下）、VL-8B（64K 已按 q8_0 定档）。
+    kv_tunable: bool = False
     # 请求默认采样（进请求体，不进 INI）
     sampling: dict = field(default_factory=dict)
     # 能力与文案
@@ -78,17 +82,6 @@ class ModelDef:
     @property
     def total_mb(self) -> int:
         return round((self.size + self.mmproj_size) / 1048576)
-
-    @property
-    def kv_tunable(self) -> bool:
-        """这个模型要不要放开 KV 精度三段（f16 / q8_0 / q4_0）。
-
-        判定标准是「压 KV 换上下文」对这个模型是不是真的有用：注册表里已经因为
-        显存放不下而定了 KV 档（``kv_cache``），或者量过每 token 的 KV 开销
-        （``kv_kib``）的，才放开。OCR / 翻译这类抽取型任务压 KV 只会平白掉字段，
-        上下文也没长到需要压，所以按模型默认 f16 固定，界面置灰。
-        """
-        return bool(self.kv_kib or self.kv_cache)
 
     # ---- 兼容旧 ModelSpec 的属性名（doc_engine / 插件沿用） ----
     @property
@@ -122,7 +115,10 @@ MODELS: list[ModelDef] = [
         # 0.39 重构时误写成官方仓库（ModelScope 上不存在 → 404，下载必失败）；
         # 实际 GGUF 发布在 prithivMLmods（2026-11-14 21:2x 实测 200）。官方仓库留作回退。
         repos=("prithivMLmods/Xiaomi-OCR-0-GGUF", "xiaomi-research/Xiaomi-OCR-0-GGUF"),
-        ctx=16384, ngl=99, jinja=True,
+        # 上下文：GGUF 头部 `qwen35.context_length = 262144`（板 24 层 / 2 KV 头 / 64 维），
+        # 出厂只给 16K 是因为单页识别用不到；整本 PDF 要连页读时才需要往上拉。
+        # KV 固定 f16（kv_tunable=False）：24*2*64*2*2 B ≈ 12 KiB/token，256K 才 3 GiB，压它没意义。
+        ctx=16384, ctx_max=262144, kv_kib=12, ngl=99, jinja=True,
         sampling={"temperature": 0, "top_p": 0.8, "repeat_penalty": 1.05, "max_tokens": 4096},
         caps=("vision", "ocr"),
         prompt=PROMPT_XIAOMI, dialect="xiaomi",
@@ -162,7 +158,8 @@ MODELS: list[ModelDef] = [
         file="OvisOCR2-Q4_K_M.gguf", size=529297280,
         mmproj="mmproj-F16.gguf", mmproj_size=204987079,
         repos=("Abiray/OvisOCR2-GGUF",),
-        ctx=16384, ngl=99, jinja=True,
+        # 同 Qwen3.5-0.8B 基座，上下文按同族口径放到 262144；KV 12 KiB/token（f16 固定）
+        ctx=16384, ctx_max=262144, kv_kib=12, ngl=99, jinja=True,
         sampling={"temperature": 0, "top_p": 0.8, "repeat_penalty": 1.05, "max_tokens": 8192},
         caps=("vision", "ocr"),
         prompt=PROMPT_OVISOCR2, dialect="ovisocr2",
@@ -203,7 +200,8 @@ MODELS: list[ModelDef] = [
         display="Qwen3-4B",
         file="Qwen3-4B-Q4_K_M.gguf", size=2382 * 1048576,
         repos=("Qwen/Qwen3-4B-GGUF",),
-        ctx=8192, ngl=99, jinja=True,
+        # 原生 32K（YaRN 可到 131K，但 preset 没开 rope-scaling，这里只放到原生上限）
+        ctx=8192, ctx_max=32768, ngl=99, jinja=True,
         sampling={"temperature": 0.7, "max_tokens": 1024},
         caps=("text", "chat", "thinking"),
         note="阿里 Qwen3 系列的 4B 稠密模型（2025 年 4 月开源），可在「先想再答」和直答之间切换，覆盖 119 种语言，原生 32K 上下文。4B 是本地对话的甜点：8GB 显存还能留出上下文，速度和质量都不难受。",
@@ -218,7 +216,8 @@ MODELS: list[ModelDef] = [
         display="Qwen3-1.7B",
         file="Qwen3-1.7B-Q4_K_M.gguf", size=1056 * 1048576,
         repos=("unsloth/Qwen3-1.7B-GGUF",),
-        ctx=8192, ngl=99, jinja=True,
+        # 同 Qwen3 小模型口径：原生 32K，出厂 8K 只是省显存
+        ctx=8192, ctx_max=32768, ngl=99, jinja=True,
         sampling={"temperature": 0.7, "max_tokens": 1024},
         caps=("text", "chat", "thinking"),
         note="Qwen3 系列最小的一档（1.7B 稠密，2025 年 4 月），同样带思考模式、覆盖 119 种语言。核显或纯 CPU 就能跑，适合当常驻的轻量助手、分类打标；难题上会明显不如 4B。",
@@ -237,7 +236,7 @@ MODELS: list[ModelDef] = [
         ctx=8192, ngl=99, jinja=True,
         # 112K 下 KV 要 16GB，12GB 卡直接 OOM（loader 报 failed to load）；
         # q8_0 压 KV 后 64K 实测可加载，96K 仍超。给它单独封顶，别跟着全局滑块一起炸。
-        ctx_max=65536, kv_cache="q8_0",
+        ctx_max=65536, kv_cache="q8_0", kv_tunable=True,
         sampling={"temperature": 0.7, "max_tokens": 1024},
         caps=("vision", "chat"),
         note="Qwen3-VL 的 8B Instruct 版，原生视觉语言模型：看图、读表格、认截图里的字，支持 32 种语言 OCR。它比 OCR 专用模型更会「理解」图片，但输出格式不如 OCR 模型规整；原生支持 256K 上下文，12GB 卡上只给到 64K。",
@@ -261,7 +260,8 @@ MODELS: list[ModelDef] = [
         # 天花板 = 原生 262K：f16 下 16K 只用 1GB，q8_0 下 64K 约 2GB，4-bit 下 128K 约 2GB，
         # 12GB 卡能摆到 128K；256K 要 4GB KV（4-bit）+ 7.7GB 权重 ≈ 11.7GB，只有大显存卡吃得下，
         # 界面会按「权重 + KV」账单给黄字警告，让用户自己判断。
-        ctx=8192, ctx_max=262144, kv_kib=64, ngl=99, jinja=True, reasoning="deepseek",
+        ctx=8192, ctx_max=262144, kv_kib=64, kv_tunable=True,
+        ngl=99, jinja=True, reasoning="deepseek",
         sampling={"temperature": 1.0, "top_p": 0.95, "top_k": 20,
                   "min_p": 0, "max_tokens": 4096},
         caps=("vision", "chat", "thinking"),

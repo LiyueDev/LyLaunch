@@ -70,8 +70,10 @@
 ### 本地模型运行参数（出包后追加，未含在上面的安装包）
 
 - 模型详情页新增「运行参数」卡：KV 精度三段 `f16 / q8_0 / q4_0`、插件侧上下文 8K–256K，附「权重 + KV」显存账单与超限警告
-- **KV 精度只对「压 KV 真有用」的模型放开**（判据 `ModelDef.kv_tunable`：注册表已定 KV 档或量过每 token 开销）——Bonsai 2.5 27B、Qwen3-VL-8B 可调；OCR / 翻译这类抽取型任务置灰，固定按模型默认 f16，避免掉字段
-- 插件侧上下文档位按模型天花板收口：有 `ctx_max` 跟它，没有就用自己的出厂 `ctx`（此前把 0 当无上限，OCR 会列出 256K）
+- **KV 精度只对「压 KV 真有用」的模型放开**（显式开关 `ModelDef.kv_tunable`，默认关）——Bonsai 2.5 27B、Qwen3-VL-8B 可调；OCR / 翻译这类抽取型任务置灰，固定按模型默认 f16，避免掉字段
+- **上下文按模型原生上限放开**：Xiaomi-OCR-0 / OvisOCR2 的 GGUF 头部写的是 `context_length = 262144`，详情页 8K–256K 可选（默认仍是出厂 16K）；Qwen3-4B / 1.7B 放到原生 32K（YaRN 的 131K 没开 rope-scaling，不列）；Bonsai 262K、VL-8B 64K、LFM 128K 不变
+- 插件侧上下文档位按模型天花板收口：有 `ctx_max` 跟它，没有就用自己的出厂 `ctx`（此前把 0 当无上限，OCR 会列出 256K 却无依据）
+- OCR 补 `kv_kib=12`（24 层 / 2 KV 头 / 64 维，f16 实测口径）：拉到 256K 时账单会写清「KV 约 3.0 GiB、合计 3.7 GiB」
 - 每模型偏好落在 `%LocalAppData%\LyLaunch\engine\model_prefs.json`，插件（18090）与外部集成（18091）两套 preset 都按同一份配置生成
 
 ### 修复
