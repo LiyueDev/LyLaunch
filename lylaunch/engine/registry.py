@@ -279,7 +279,13 @@ MODELS: list[ModelDef] = [
         file="Qwen3.5-9B-DeepSeek-V4-Flash-Q4_K_M.gguf", size=5368 * 1048576,
         mmproj="mmproj.gguf", mmproj_size=879 * 1048576,
         repos=("Jackrong/Qwen3.5-9B-DeepSeek-V4-Flash-GGUF",),
-        ctx=16384, ngl=99, jinja=True, reasoning="deepseek",
+        # 上下文：GGUF 头部 `qwen35.context_length = 262144`；32 层里 full_attention_interval=4
+        # → 只有 8 层全注意力吃 KV，4 个 KV 头 × K/V 各 256 维 → f16 约 32 KiB/token。
+        # 账（权重 5.24 + 视觉投影 0.86 ≈ 6.1 GiB）：f16 128K ≈ 10.1 GiB（偏紧但能跑）、
+        # 256K ≈ 14.1 GiB 必 OOM；q8_0 256K ≈ 10.1 GiB、q4_0 256K ≈ 8.1 GiB。
+        # 所以它属于「压 KV 真能换来长上下文」的模型，放开三段。
+        ctx=16384, ctx_max=262144, kv_kib=32, kv_tunable=True,
+        ngl=99, jinja=True, reasoning="deepseek",
         sampling={"temperature": 0.7, "max_tokens": 1024},
         caps=("vision", "chat", "thinking"),
         note="社区作者 Jackrong 用 DeepSeek-V4-Flash 的推理数据（8000 条蒸馏集）微调 Qwen3.5-9B 得到。保留 Qwen3.5 的原生多模态与 262K 上下文，思路更像 DeepSeek：先写思维链再答，简单题偶尔想过头。",
@@ -296,9 +302,11 @@ MODELS: list[ModelDef] = [
         file="LFM2.5-8B-A1B-UD-Q4_K_M.gguf", size=5322223200,
         sha256="e2c8350d5e6e7c633b2ba4e20805a2c86bc46884cd285e8f3fe36ad917b772c7",
         repos=("unsloth/LFM2.5-8B-A1B-GGUF",),
-        # 24 层里只有 6 层 GQA，KV 开销很小 → 插件这套给到 32K 也不吃显存；
-        # 原生 128K 只留给外部集成（那里的硬上限靠 ctx_max 拦）。
-        ctx=32768, ctx_max=131072, ngl=99, jinja=True, reasoning="deepseek",
+        # 24 层里只有 6 层是 GQA（每层 8 KV 头、head dim 64）→ f16 约 12 KiB/token：
+        # 128K 也只要 1.5 GiB，权重 4.96 + 视觉投影 0.86 ≈ 5.8 GiB，合计 7.4 GiB。
+        # 压 KV 省不下多少、还要冒 MoE 发散风险，所以 kv_tunable 保持 False（置灰 f16），
+        # kv_kib 只用来在账单里报数。
+        ctx=32768, ctx_max=131072, kv_kib=12, ngl=99, jinja=True, reasoning="deepseek",
         sampling={"temperature": 0.2, "top_k": 80, "repeat_penalty": 1.05,
                   "max_tokens": 4096},
         caps=("text", "chat", "thinking"),
