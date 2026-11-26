@@ -45,6 +45,7 @@ _COMBO_QSS = (
     f" border-radius:{_t.RADIUS_BTN}px; padding:5px 10px; font-size:12px;"
     f" color:{_t.TEXT_PRIMARY};}}"
     f"QComboBox:hover{{border-color:{_t.BORDER_STRONG};}}"
+    "QComboBox:disabled{color:#8A93A6; background:#F3F5F9; border-color:#E6EAF2;}"
     f"QComboBox::drop-down{{border:none; width:18px;}}"
     "QComboBox QAbstractItemView{"
     f"background:{_t.BG_SURFACE}; border:1px solid {_t.BORDER};"
@@ -822,11 +823,17 @@ class _ModelDetailPage:
         if spec.mmproj:
             size_txt += (f"（主模型 {size_text(spec.size)}"
                          f" + 视觉投影 {size_text(spec.mmproj_size)}）")
+        # 未下载 / 文件缺失的模型只「按默认显示」：参数是灰的，下载完成才允许改。
+        ready = bool(installed) and not problem
         ctx_txt = (f"{registry.effective_ctx(spec):,} tokens"
                    if spec.ctx_tunable else
                    f"{registry.effective_ctx(spec):,} tokens（出厂默认，不开放调整）")
+        if not ready:
+            ctx_txt = (f"{int(spec.ctx):,} tokens（出厂默认，下载后可调整）"
+                       if spec.ctx_tunable else
+                       f"{int(spec.ctx):,} tokens（出厂默认，不开放调整）")
         ext_cap = int(spec.ctx_max_ext or spec.ctx_max)
-        if ext_cap and spec.ctx_tunable:
+        if ext_cap and spec.ctx_tunable and ready:
             # ctx_max_ext = 只压外部那套（12GB 卡拉全局滑块会 OOM 的模型），文案要说清
             label = "外部集成上限" if spec.ctx_max_ext else "外部集成长上下文上限"
             ctx_txt += f" · {label} {ext_cap:,}"
@@ -842,12 +849,17 @@ class _ModelDetailPage:
         # 上下文行也直接没有 —— 专精模型按出厂窗口跑，不给可点的控件。
         kv_tunable = bool(spec.kv_tunable)
         ctx_tunable = bool(spec.ctx_tunable)
-        if not ctx_tunable and prefs.ctx_plugin_override(spec.id):
+        kv_live = kv_tunable and ready      # 没下载就没有可改的东西，先按默认展示
+        ctx_live = ctx_tunable and ready
+        if not ctx_tunable and ready and prefs.ctx_plugin_override(spec.id):
             # 旧版本可能留过覆盖：清掉，panel / preset 回到出厂值
             prefs.set_ctx_plugin(spec.id, None)
         if kv_tunable or ctx_tunable:
             cvr = self.host._group(self._body_lay, "运行参数")
-            kv_now = (prefs.kv_of(spec) if kv_tunable else (spec.kv_cache or "f16")) or "f16"
+            if kv_live:
+                kv_now = (prefs.kv_of(spec) or "f16")
+            else:
+                kv_now = (spec.kv_cache or "f16")
             kv_combo = QComboBox()
             kv_combo.setFixedWidth(170)
             kv_combo.setStyleSheet(_COMBO_QSS)
@@ -855,16 +867,19 @@ class _ModelDetailPage:
                 kv_combo.addItem(label, key)
             keys = [k for k, _ in _KV_ITEMS]
             kv_combo.setCurrentIndex(keys.index(kv_now) if kv_now in keys else 0)
-            if not kv_tunable:
-                # 置灰固定到模型默认；之前手改过的话把覆盖清掉，免得 preset 里还留着旧档
+            if not kv_live:
                 kv_combo.setFixedWidth(190)      # 置灰态的留白更宽，170 会把「（默认）」截掉
                 kv_combo.setEnabled(False)
-                kv_combo.setToolTip("这个模型按默认精度加载：抽取型任务不压 KV")
-                if prefs.kv_override(spec.id):
+                kv_combo.setToolTip("下载完成后才能改这个模型的运行参数")
+                if not kv_tunable and ready and prefs.kv_override(spec.id):
+                    # 置灰固定到模型默认；之前手改过的话把覆盖清掉，免得 preset 里还留着旧档
                     prefs.set_kv(spec.id, "")
-            kv_hint = ("压缩 KV cache 换上下文；只影响加载时的显存，不换模型文件"
-                       if kv_tunable else
-                       "这个模型不开放精度调整，按模型默认 f16 加载")
+            if not kv_tunable:
+                kv_hint = "这个模型不开放精度调整，按模型默认 f16 加载"
+            elif not ready:
+                kv_hint = "模型还没下载，先按出厂默认展示；下载后才能改"
+            else:
+                kv_hint = "压缩 KV cache 换上下文；只影响加载时的显存，不换模型文件"
             self.host._row(cvr, "KV 精度", kv_hint, kv_combo, wide_hint=True)
             self._budget = self.host._hint_label(cvr, "", wide=True)
             kv_combo.currentIndexChanged.connect(
@@ -878,12 +893,17 @@ class _ModelDetailPage:
                 ctx_combo.setStyleSheet(_COMBO_QSS)
                 for v in ctx_choice:
                     ctx_combo.addItem(f"{v}", v)
-                cur_ctx = registry.effective_ctx(spec)
+                cur_ctx = registry.effective_ctx(spec) if ctx_live else int(spec.ctx)
                 if cur_ctx not in ctx_choice:
                     ctx_combo.addItem(f"{cur_ctx}", cur_ctx)
                 ctx_combo.setCurrentIndex(ctx_combo.findData(cur_ctx))
-                self.host._row(cvr, "插件侧上下文",
-                               "本地 AI / 翻译 / OCR 那套 Router（18090）按这个值加载",
+                if not ctx_live:
+                    ctx_combo.setEnabled(False)
+                    ctx_combo.setToolTip("下载完成后才能改这个模型的运行参数")
+                ctx_hint = ("模型还没下载，先按出厂默认展示；下载后才能改"
+                            if not ready else
+                            "本地 AI / 翻译 / OCR 那套 Router（18090）按这个值加载")
+                self.host._row(cvr, "插件侧上下文", ctx_hint,
                                ctx_combo, divider=True, wide_hint=True)
                 ctx_combo.currentIndexChanged.connect(
                     lambda _i, c=ctx_combo: self._on_ctx_changed(c.currentData()))
@@ -894,8 +914,14 @@ class _ModelDetailPage:
             restart.setCursor(Qt.CursorShape.PointingHandCursor)
             restart.setToolTip("重启本地推理 Router（18090），让新的 ctx / KV 生效")
             restart.clicked.connect(lambda _=False: self._restart_engine())
-            self.host._row(cvr, "生效", "改完先写进 preset，再重启 Router 才会按新参数加载",
-                           restart, divider=True, wide_hint=True)
+            if ready:
+                self.host._row(cvr, "生效",
+                               "改完先写进 preset，再重启 Router 才会按新参数加载",
+                               restart, divider=True, wide_hint=True)
+            else:
+                restart.setEnabled(False)
+                self.host._row(cvr, "生效", "下载完成后才能改参数并重启",
+                               restart, divider=True, wide_hint=True)
             self._effort = self.host._hint_label(cvr, "", wide=True)
 
             self._kv_combo = kv_combo
@@ -1058,6 +1084,8 @@ class _ModelDetailPage:
         spec = self._spec
         if spec is None or not spec.kv_tunable:   # 置灰的模型不接受改精度
             return
+        if not registry.is_installed(spec):       # 没下载：只展示默认，不落盘
+            return
         kv = str(kv or "f16")
         # 选的就是注册表默认值时清掉覆盖，别在 prefs 里留一条"看起来改过"的记录
         prefs.set_kv(spec.id, "" if kv == (spec.kv_cache or "f16") else kv)
@@ -1069,6 +1097,8 @@ class _ModelDetailPage:
         if spec is None or not ctx:
             return
         if not getattr(spec, "ctx_tunable", True):   # 专精模型：没有可调入口，也不写覆盖
+            return
+        if not registry.is_installed(spec):          # 没下载：只展示默认，不落盘
             return
         prefs.set_ctx_plugin(spec.id, int(ctx))
         self._save_presets()

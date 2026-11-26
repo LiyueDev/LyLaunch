@@ -340,10 +340,13 @@ MODELS: list[ModelDef] = [
         display="DeepSeek-R1-14B",
         file="DeepSeek-R1-Distill-Qwen-14B-Q4_K_M.gguf", size=8572 * 1048576,
         repos=("unsloth/DeepSeek-R1-Distill-Qwen-14B-GGUF",),
-        ctx=4096, ngl=99, jinja=True, reasoning="deepseek",
+        # 外部那套以前 ctx_max=0，跟着全局滑块吃到 112K：Qwen-14B 的 KV 约 192 KiB/token，
+        # 112K 单 KV 就 21 GiB，必 OOM。12GB 卡上权重 8.2 GiB + 8K 的 KV 约 1.5 GiB ≈ 9.7 GiB，
+        # 留出计算缓冲刚好；再往上就不稳，所以两套都封在 8K（插件出厂仍是 4K）。
+        ctx=4096, ctx_max=8192, ngl=99, jinja=True, reasoning="deepseek",
         sampling={"temperature": 0.7, "max_tokens": 1024},
         caps=("text", "chat", "thinking"),
-        note="DeepSeek-R1 的 14B 蒸馏版（R1-Distill-Qwen-14B），2025 年 1 月随 R1 一起开源：用 R1 生成的推理轨迹训练 Qwen-14B。数学和代码推理明显强于同尺寸通用模型，代价是先写一大段思考；14B 在 12GB 卡上偏紧，上下文只能给 4K。",
+        note="DeepSeek-R1 的 14B 蒸馏版（R1-Distill-Qwen-14B），2025 年 1 月随 R1 一起开源：用 R1 生成的推理轨迹训练 Qwen-14B。数学和代码推理明显强于同尺寸通用模型，代价是先写一大段思考；14B 在 12GB 卡上偏紧，上下文给到 8K 就到顶。",
         org="DeepSeek（R1 蒸馏到 Qwen-14B）",
         vram="约 8.6GB 显存（4K 上下文，偏紧）",
         ram="建议 16GB 内存",
