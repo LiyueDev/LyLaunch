@@ -147,6 +147,30 @@ def _install_tooltip_blocker(app: QApplication) -> None:
     app.installEventFilter(_TOOLTIP_BLOCKER)
 
 
+def _reconcile_ext_engine(ext_mgr) -> bool:
+    """启动时校正外部引擎开关：上一轮留下的 ``ext_engine=true`` 并不代表现在在跑。
+
+    外部引擎（18091）不随程序启动，退出时由 ``shutdown_all`` 收掉，但配置文件里
+    的 ``ext_engine`` 会留成 true。设置页的「启用外部引擎」开关照这个值显示，于是
+    每次进来都是「开着」的假状态，用户必须先关再开才真能起进程。这里按真实情况
+    归零；真有孤儿 18091 还在应答就不动它，留给「重启」按新 preset 接管。
+
+    返回是否做了归零（便于自测断言）。
+    """
+    try:
+        from lylaunch import config
+        if not config.load_ext_engine():
+            return False
+        if ext_mgr.running(timeout=0.35):
+            return False
+        config.save_ext_engine(False)
+        _dbg_print("[LyLaunch] 外部引擎标记为开启但 18091 无应答，已重置为关闭", flush=True)
+        return True
+    except Exception as exc:                     # 探测失败不该拦住启动
+        _dbg_print(f"[LyLaunch] 外部引擎状态校正失败：{exc}", flush=True)
+        return False
+
+
 def main() -> int:
     _install_excepthook()
     _install_qt_noise_filter()
@@ -168,6 +192,7 @@ def main() -> int:
     _engine_mgr = EngineManager.instance()
     _ext_mgr = ExternalEngine.instance()
     app.aboutToQuit.connect(shutdown_all)
+    _reconcile_ext_engine(_ext_mgr)
 
     # 字体兜底：Qt 在 Windows 上的默认字体链会落到 MS Sans Serif / Fixedsys
     # 这类旧点阵字体 —— 它们名字能解析、但 DirectWrite 画不出来，于是反复打印

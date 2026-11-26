@@ -19,10 +19,11 @@ import time
 from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtWidgets import (
     QLabel, QVBoxLayout, QHBoxLayout, QWidget, QPushButton, QProgressBar,
+    QComboBox,
 )
 
 from .. import reset
-from ..engine import downloads, registry
+from ..engine import downloads, prefs, registry
 from ..plugins import theme as _t
 from .settings_common import mb_text, open_dir, size_text
 from .settings_window import (
@@ -32,6 +33,28 @@ from .settings_window import (
 _BTN_W = 84
 _BTN_H = 30
 _BAR_W = 84      # 与按钮同宽，两件控件在右列里天然对齐
+# KV 精度的三档：f16 是 llama.cpp 默认，另外两档要显式写进 preset 才生效
+_KV_ITEMS = (("f16", "f16 · 最稳（默认）"),
+             ("q8_0", "8-bit · q8_0"),
+             ("q4_0", "4-bit · q4_0（实验）"))
+_KV_FACTOR = {"f16": 1.0, "q8_0": 0.5, "q4_0": 0.25}   # 相对 f16 的 KV 字节数
+# 插件侧上下文档位：比外部滑块那套（8K–122K）拉得更长，给 Bonsai 这种原生 262K 的模型留口子
+_CTX_STEPS = (8192, 16384, 24576, 32768, 49152, 65536, 98304, 131072, 196608, 262144)
+# 预算框与下拉：设置页没有全局 QComboBox 样式，不单独画的话弹出层是系统深色底
+# （黑底黑字，看着像卡死），这里把框体和列表都按卡片那套浅色画一遍。
+_COMBO_QSS = (
+    f"QComboBox{{background:{_t.BG_SURFACE}; border:1px solid {_t.BORDER};"
+    f" border-radius:{_t.RADIUS_BTN}px; padding:5px 10px; font-size:12px;"
+    f" color:{_t.TEXT_PRIMARY};}}"
+    f"QComboBox:hover{{border-color:{_t.BORDER_STRONG};}}"
+    f"QComboBox::drop-down{{border:none; width:18px;}}"
+    "QComboBox QAbstractItemView{"
+    f"background:{_t.BG_SURFACE}; border:1px solid {_t.BORDER};"
+    f" border-radius:{_t.RADIUS_BTN}px; padding:4px; outline:none;"
+    f" color:{_t.TEXT_PRIMARY}; selection-background-color:{_t.BG_TILE_HOVER};"
+    f" selection-color:{_t.TEXT_PRIMARY};}}"
+    "QComboBox QAbstractItemView::item{min-height:24px; padding-left:6px;}"
+)
 _CAP_TEXT = {
     "vision": "视觉", "ocr": "OCR", "text": "文本",
     "translate": "翻译", "chat": "对话", "thinking": "思考",
@@ -701,6 +724,10 @@ class _ModelDetailPage:
         self._spec = None
         self._bar: QProgressBar | None = None
         self._status: _HintLabel | None = None
+        self._kv_combo: QComboBox | None = None
+        self._ctx_combo: QComboBox | None = None
+        self._budget: _HintLabel | None = None
+        self._effort: _HintLabel | None = None
         self._build(lay)
 
     # ---------- 装配
@@ -757,6 +784,10 @@ class _ModelDetailPage:
         _clear_layout(self._body_lay)
         self._bar = None
         self._status = None
+        self._kv_combo = None
+        self._ctx_combo = None
+        self._budget = None
+        self._effort = None
 
         # 标题行：名字 + 标签 + 状态
         head = QWidget()
@@ -802,6 +833,53 @@ class _ModelDetailPage:
                  ("许可", spec.license or "未标注"))
         for i, (k, v) in enumerate(items):
             self.host._row(cv, k, v, divider=i > 0)
+
+        # 运行参数：KV 精度 + 插件侧上下文。这两项直接进 preset，改完要重启引擎。
+        cvr = self.host._group(self._body_lay, "运行参数")
+        kv_now = prefs.kv_of(spec) or "f16"
+        kv_combo = QComboBox()
+        kv_combo.setFixedWidth(170)
+        kv_combo.setStyleSheet(_COMBO_QSS)
+        for key, label in _KV_ITEMS:
+            kv_combo.addItem(label, key)
+        keys = [k for k, _ in _KV_ITEMS]
+        kv_combo.setCurrentIndex(keys.index(kv_now) if kv_now in keys else 0)
+        self.host._row(cvr, "KV 精度",
+                       "压缩 KV cache 换上下文；只影响加载时的显存，不换模型文件",
+                       kv_combo, wide_hint=True)
+        self._budget = self.host._hint_label(cvr, "", wide=True)
+        kv_combo.currentIndexChanged.connect(
+            lambda _i, c=kv_combo: self._on_kv_changed(c.currentData()))
+
+        ctx_choice = self._ctx_choices(spec)
+        ctx_combo = QComboBox()
+        ctx_combo.setFixedWidth(170)
+        ctx_combo.setStyleSheet(_COMBO_QSS)
+        for v in ctx_choice:
+            ctx_combo.addItem(f"{v // 1024}K", v)
+        cur_ctx = registry.effective_ctx(spec)
+        if cur_ctx not in ctx_choice:
+            ctx_combo.addItem(f"{cur_ctx // 1024}K", cur_ctx)
+        ctx_combo.setCurrentIndex(ctx_combo.findData(cur_ctx))
+        self.host._row(cvr, "插件侧上下文",
+                       "本地 AI / 翻译 / OCR 那套 Router（18090）按这个值加载",
+                       ctx_combo, divider=True, wide_hint=True)
+        ctx_combo.currentIndexChanged.connect(
+            lambda _i, c=ctx_combo: self._on_ctx_changed(c.currentData()))
+
+        restart = QPushButton("重启引擎")
+        restart.setFixedSize(_BTN_W, _BTN_H)
+        restart.setStyleSheet(_GHOST_QSS)
+        restart.setCursor(Qt.CursorShape.PointingHandCursor)
+        restart.setToolTip("重启本地推理 Router（18090），让新的 ctx / KV 生效")
+        restart.clicked.connect(lambda _=False: self._restart_engine())
+        self.host._row(cvr, "生效", "改完先写进 preset，再重启 Router 才会按新参数加载",
+                       restart, divider=True, wide_hint=True)
+        self._effort = self.host._hint_label(cvr, "", wide=True)
+
+        self._kv_combo = kv_combo
+        self._ctx_combo = ctx_combo
+        self._refresh_budget()
 
         if spec.points:
             cvs = self.host._group(self._body_lay, "说明")
@@ -889,6 +967,113 @@ class _ModelDetailPage:
 
         self._bar = bar
         self._status = status
+
+    # ---------- 运行参数（KV 精度 / 上下文）
+    def _ctx_choices(self, spec) -> list[int]:
+        """可选的插件侧上下文：档位表里不超过该模型天花板的那几档。
+
+        上限直接用模型的 `ctx_max`（Bonsai 原生 262K），所以 4-bit KV 下能看到 128K / 256K；
+        够不够装由下面的「权重 + KV」账单看着办，不在下拉里提前封死。
+        """
+        cap = int(spec.ctx_max) or _CTX_STEPS[-1]
+        out = [v for v in _CTX_STEPS if v <= cap]
+        if not out:
+            out = [int(spec.ctx)]
+        if int(spec.ctx) <= cap and int(spec.ctx) not in out:
+            out.append(int(spec.ctx))
+        return sorted(out)
+
+    def _budget_text(self, kv: str, ctx: int) -> tuple[str, bool]:
+        """按实测的 KV 字节数算「权重 + KV」账单；没测过的模型不给假数字。"""
+        spec = self._spec
+        if spec is None or not spec.kv_kib:
+            return ("这个模型还没有 KV 开销的实测值，只显示精度与上下文，不给显存账单", False)
+        per = int(spec.kv_kib * _KV_FACTOR.get(kv, 1.0))
+        kv_gib = ctx * per * 1024 / (1024 ** 3)
+        w_gib = (spec.size + spec.mmproj_size) / (1024 ** 3)
+        total = w_gib + kv_gib
+        txt = (f"每 token {per} KiB · 上下文 {ctx // 1024}K 的 KV 约 {kv_gib:.1f} GiB；"
+               f"权重 {w_gib:.1f} + KV ≈ {total:.1f} GiB")
+        try:
+            from ..engine.runtime import vram_total_mb
+            vram = int(vram_total_mb())
+        except Exception:          # noqa: BLE001 —— 读不到显卡就少说一句，别挡住设置
+            vram = 0
+        tight = False
+        if vram:
+            txt += f" / 本机显存 {vram / 1024:.1f} GiB"
+            ratio = total / (vram / 1024)
+            tight = ratio > 0.85
+            if ratio > 0.95:
+                txt += " · 超过可用显存，加载大概率 OOM"
+            elif tight:
+                txt += " · 偏紧，长对话可能 OOM"
+        return txt, tight
+
+    def _refresh_budget(self) -> None:
+        if self._kv_combo is None or self._ctx_combo is None or self._budget is None:
+            return
+        kv = str(self._kv_combo.currentData() or "f16")
+        ctx = int(self._ctx_combo.currentData() or 0)
+        txt, tight = self._budget_text(kv, ctx)
+        self._budget.setText(txt)
+        self._budget.set_color(_t.WARNING if tight else None)
+
+    def _save_presets(self) -> None:
+        """改完立刻写盘：两套 preset 都按新参数重写，重启才不用再点一次。"""
+        try:
+            registry.write_preset()
+            if registry.external_preset_path().is_file():
+                registry.write_preset(external=True)
+        except Exception as exc:   # noqa: BLE001 —— 写盘失败要说清楚，别静默
+            _t.show_warning(self.host, "写入失败", f"preset 没写成功：{exc}")
+
+    def _after_change(self, msg: str) -> None:
+        """改完重绘这一页（概览里的上下文要跟着变），滚动位置保持不动。"""
+        sa = getattr(self.host, "_models_detail_sa", None)
+        pos = sa.verticalScrollBar().value() if sa is not None else 0
+        self.render()
+        if sa is not None:
+            sa.verticalScrollBar().setValue(pos)
+        if self._effort is not None:
+            self._effort.setText(msg)
+
+    def _on_kv_changed(self, kv) -> None:
+        spec = self._spec
+        if spec is None:
+            return
+        kv = str(kv or "f16")
+        # 选的就是注册表默认值时清掉覆盖，别在 prefs 里留一条"看起来改过"的记录
+        prefs.set_kv(spec.id, "" if kv == (spec.kv_cache or "f16") else kv)
+        self._save_presets()
+        self._after_change("已保存 KV 精度：点「重启引擎」后按新参数加载")
+
+    def _on_ctx_changed(self, ctx) -> None:
+        spec = self._spec
+        if spec is None or not ctx:
+            return
+        prefs.set_ctx_plugin(spec.id, int(ctx))
+        self._save_presets()
+        self._after_change(f"已保存上下文 {int(ctx) // 1024}K：点「重启引擎」后按新参数加载")
+
+    def _restart_engine(self) -> None:
+        from ..engine.manager import EngineManager
+        try:
+            mgr = EngineManager.instance()
+        except Exception as exc:   # noqa: BLE001
+            _t.show_warning(self.host, "重启失败", f"拿不到引擎管理器：{exc}")
+            return
+        self._save_presets()
+        try:
+            mgr.shutdown()
+            mgr.start()
+        except Exception as exc:   # noqa: BLE001
+            _t.show_warning(self.host, "重启失败", f"{exc}")
+            return
+        if self._effort is not None:
+            self._effort.setText(
+                "引擎已重启，按新参数加载；本地 AI 下次发消息直接用新窗口。"
+                "（外部集成那套要在「外部集成」页点重启才吃新值）")
 
     def _open_dir(self) -> None:
         """这一页只负责打开目录；失败提示借列表页那行字（它一直存在）。"""

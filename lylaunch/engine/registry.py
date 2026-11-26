@@ -54,7 +54,8 @@ class ModelDef:
     jinja: bool = True
     reasoning: str = ""           # "" | "deepseek" → reasoning-format
     ctx_max: int = 0              # 外部集成（长上下文）下的硬上限；0 = 跟随全局滑块
-    kv_cache: str = ""            # "" | "q8_0" | "q4_0"：压 KV 换上下文，只用于外部那套
+    kv_cache: str = ""            # "" | "q8_0" | "q4_0"：压 KV 换上下文
+    kv_kib: int = 0               # f16 下每 token 的 KV 开销（KiB）；0 = 未测，界面不给显存预算
     # 请求默认采样（进请求体，不进 INI）
     sampling: dict = field(default_factory=dict)
     # 能力与文案
@@ -246,15 +247,17 @@ MODELS: list[ModelDef] = [
         # 只收 Q2_0：PTQ1_0 / PQ2_0 是 PrismML fork 的私有量化类型，标准 llama.cpp 直接拒载
         # （老构建甚至会「能加载但输出垃圾」）。Q2_0 走官方 b11556+ 的 Hadamard 路径，
         # 随包 runtime 是 b12047，llama.dll 里同时有 qwen35 与 hadamard，能加载。
-        # 7.7GB 主模型 + 0.6GB 视觉投影，12GB 卡只敢给 8K；原生 262K 是给大显存准备的。
-        ctx=8192, ctx_max=16384, ngl=99, jinja=True, reasoning="deepseek",
+        # 天花板 = 原生 262K：f16 下 16K 只用 1GB，q8_0 下 64K 约 2GB，4-bit 下 128K 约 2GB，
+        # 12GB 卡能摆到 128K；256K 要 4GB KV（4-bit）+ 7.7GB 权重 ≈ 11.7GB，只有大显存卡吃得下，
+        # 界面会按「权重 + KV」账单给黄字警告，让用户自己判断。
+        ctx=8192, ctx_max=262144, kv_kib=64, ngl=99, jinja=True, reasoning="deepseek",
         sampling={"temperature": 1.0, "top_p": 0.95, "top_k": 20,
                   "min_p": 0, "max_tokens": 4096},
         caps=("vision", "chat", "thinking"),
         license="Apache-2.0",
         note="PrismML 2026 年 11 月发布的 27B「三值」模型：权重只取 -1 / 0 / +1，5.9GB 就装下 27B，还能看图、调工具。智能体编程是强项（SWE-bench Verified 75.6），但思考默认 xhigh，出字慢，简单问题容易想太久。",
         org="PrismML（基于 Qwen3.8 27B 三值量化）",
-        vram="约 8.3GB 显存（含视觉投影，8K 上下文）",
+        vram="约 8.8GB 显存（含视觉投影，16K）；4-bit 下 128K 约 2GB KV、256K 约 4GB",
         ram="建议 12GB 内存（100K 上下文约 14.7GB）",
         tags=("能看图", "省显存"),
     ),
@@ -426,8 +429,9 @@ def effective_ctx(spec: ModelDef, external: bool = False) -> int:
     - **外部集成那套**（``external=True``）取设置页滑块的全局档。dsh 的 agent
       系统提示 + 工具描述就要约 9.4K tokens，出厂 16K 里塞不下多少对话，
       所以这个值必须能调大，且与写进 dsh 的 ``contextWindow`` 同源。
-    - **插件那套**用模型自己的出厂值：翻译 / OCR / 本地 AI 的请求都短，
-      跟着调到 64K 只会白吃 KV cache，还可能让加载失败。
+    - **插件那套**用每模型偏好（``model_prefs.json`` 的 ``ctx_plugin``），没设置过
+      就回落到模型出厂值：翻译 / OCR / 本地 AI 的请求都短，跟着调到 64K 只会白吃
+      KV cache，还可能让加载失败。
     """
     if external:
         try:
@@ -441,7 +445,8 @@ def effective_ctx(spec: ModelDef, external: bool = False) -> int:
         if spec.ctx_max:
             return min(ctx, int(spec.ctx_max))
         return ctx
-    return int(spec.ctx)
+    from . import prefs
+    return int(prefs.ctx_plugin_of(spec))
 
 
 def render_preset(external: bool = False) -> str:
@@ -468,11 +473,13 @@ def render_preset(external: bool = False) -> str:
         lines.append(f"ctx-size = {effective_ctx(spec, external)}")
         lines.append(f"n-gpu-layers = {spec.ngl}")
         lines.append(f"jinja = {'true' if spec.jinja else 'false'}")
-        # KV 量化只给外部那套用：插件（翻译 / OCR / 本地 AI）窗口本来就小，
-        # 压 KV 换不来空间，只会平白引入精度风险。
-        if external and spec.kv_cache:
-            lines.append(f"cache-type-k = {spec.kv_cache}")
-            lines.append(f"cache-type-v = {spec.kv_cache}")
+        # KV 量化：外部那套认注册表默认（VL-8B 固定 q8_0），插件那套只认用户显式设置——
+        # 翻译 / OCR 是抽取型任务，压 KV 换不来空间，只会平白引入精度风险。
+        from . import prefs
+        kv = prefs.kv_of(spec) if external else prefs.kv_override(spec.id)
+        if kv and kv != "f16":
+            lines.append(f"cache-type-k = {kv}")
+            lines.append(f"cache-type-v = {kv}")
         if spec.reasoning:
             lines.append(f"reasoning-format = {spec.reasoning}")
         lines.append("load-on-startup = false")
