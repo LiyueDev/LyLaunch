@@ -104,7 +104,12 @@ def ctx_plugin_of(spec) -> int:
     native = int(getattr(spec, "ctx_native", 0) or 0)
     if native:
         ctx = min(ctx, native)      # Router 会把超过原生窗口的值夹回去，别在界面报假的
-    return max(2048, ctx)
+    ctx = max(2048, ctx)
+    if raw is not None and ctx != raw:
+        # 文件里存着越界值（131072 > 原生 128000 这种）：读时顺手写回合法值，
+        # 免得界面显示和 json 长期不一致、每次都要再截一遍
+        _put(spec.id, "ctx_plugin", ctx)
+    return ctx
 
 
 # ---------------------------------------------------------------- 写

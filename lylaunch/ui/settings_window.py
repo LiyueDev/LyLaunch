@@ -1427,12 +1427,13 @@ class SettingsWindow(QDialog):
             self.ext_hint.set_color(None)
         elif running:
             ctx = state.get("n_ctx") or 0
-            kv_now = str(state.get("kv") or "")
+            kv_raw = state.get("kv")          # None = 日志里查不到，不做比较
+            kv_now = str(kv_raw or "")
             kv_want = self._ext_want_kv_of(state)
             ctx_bad = bool(ctx and ctx != want)
             # KV 只有一个值（不分侧），但 Router 只在启动时读 preset：设置页改完
             # 没重启，进程里还是旧精度。这里跟 n_ctx 一样做一致性检查，别让它静默漂移。
-            kv_bad = bool(state.get("model")) and kv_now != kv_want
+            kv_bad = bool(state.get("model")) and kv_raw is not None and kv_now != kv_want
             if ctx_bad or kv_bad:
                 reasons = []
                 if ctx_bad:
@@ -1447,7 +1448,7 @@ class SettingsWindow(QDialog):
             else:
                 tail = f" · n_ctx {_ctx_text(ctx)}" if ctx else ""
                 if state.get("model"):
-                    tail += f" · KV {kv_now or 'f16'}"
+                    tail += f" · KV {kv_now or 'f16'}" if kv_raw is not None else " · KV 未知"
                 self.ext_hint.setText(
                     f"运行中 · pid {state['pid']} · 端口 {state['port']}{tail} · 插件暂停使用本地模型")
                 self.ext_hint.set_color(_t.SUCCESS)

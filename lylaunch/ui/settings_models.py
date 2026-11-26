@@ -834,9 +834,15 @@ class _ModelDetailPage:
                        f"{int(spec.ctx):,} tokens（出厂默认，不开放调整）")
         ext_cap = int(spec.ctx_max_ext or spec.ctx_max)
         if ext_cap and spec.ctx_tunable and ready:
-            # ctx_max_ext = 只压外部那套（12GB 卡拉全局滑块会 OOM 的模型），文案要说清
+            # ctx_max_ext = 只压外部那套（12GB 卡拉全局滑块会 OOM 的模型），文案要说清。
+            # 再跟全局滑块最高档取小：262,144 这种永远够不到的数只会让人以为能选。
+            from .. import config
             label = "外部集成上限" if spec.ctx_max_ext else "外部集成长上下文上限"
-            ctx_txt += f" · {label} {ext_cap:,}"
+            shown = min(ext_cap, int(config.ENGINE_CONTEXT_MAX))
+            ctx_txt += f" · {label} {shown:,}"
+            if shown < ext_cap:
+                ctx_txt += (f"（原生支持 {ext_cap:,}，"
+                            f"外部滑块最高 {int(config.ENGINE_CONTEXT_MAX):,}）")
         items = (("开发者", spec.org or "未标注"), ("大小", size_txt),
                  ("显存", spec.vram or "未标注"), ("内存", spec.ram or "未标注"),
                  ("上下文", ctx_txt), ("能力", _cap_text(spec) or "未标注"),
@@ -849,6 +855,7 @@ class _ModelDetailPage:
         # 上下文行也直接没有 —— 专精模型按出厂窗口跑，不给可点的控件。
         kv_tunable = bool(spec.kv_tunable)
         ctx_tunable = bool(spec.ctx_tunable)
+        self._ready = ready
         kv_live = kv_tunable and ready      # 没下载就没有可改的东西，先按默认展示
         ctx_live = ctx_tunable and ready
         if not ctx_tunable and ready and prefs.ctx_plugin_override(spec.id):
@@ -1025,6 +1032,8 @@ class _ModelDetailPage:
         spec = self._spec
         if spec is None:
             return ("", False)
+        if not getattr(self, "_ready", True):
+            return ("模型还没下载，下载后才能调整并核算显存", False)
         w_gib = (spec.size + spec.mmproj_size) / (1024 ** 3)
         if not spec.kv_kib:
             if not spec.kv_tunable:

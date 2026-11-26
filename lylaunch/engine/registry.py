@@ -53,7 +53,7 @@ class ModelDef:
     ngl: int = 99
     jinja: bool = True
     reasoning: str = ""           # "" | "deepseek" → reasoning-format
-    ctx_max: int = 0              # 外部集成（长上下文）下的硬上限；0 = 跟随全局滑块
+    ctx_max: int = 0              # 上下文天花板：两套 Router 共用（插件侧档位上限 + 外部硬上限）；0 = 跟随全局滑块
     # 只给外部集成侧再压一刀的上限（0 = 跟 ctx_max）。用于「12GB 卡上拉到全局滑块会 OOM」
     # 的模型：Bonsai 在 112K + q8_0 时实测 500（Vulkan 在装 mmproj 时 OOM），64K 才 11.6 GiB。
     ctx_max_ext: int = 0
@@ -469,7 +469,7 @@ CTX_STEPS = (2048, 4096, 8192, 16384, 24576, 32768, 49152, 65536,
 def ctx_cap(spec: ModelDef, external: bool = False) -> int:
     """这个模型真正能加载的最大上下文（0 = 没有上限，跟全局走）。
 
-    把三把刀收在一处：``ctx_max``（外部长上下文硬上限）、``ctx_native``（模型原生
+    把三把刀收在一处：``ctx_max``（两套共用的天花板）、``ctx_native``（模型原生
     窗口，Router 会静默夹回去）、``ctx_max_ext``（只在外部侧生效、针对显存再压一刀）。
     """
     caps = [c for c in (int(spec.ctx_max), int(spec.ctx_native)) if c > 0]

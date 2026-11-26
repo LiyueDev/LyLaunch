@@ -347,19 +347,20 @@ class EngineManager:
                 failed.append((mid, str(e)))
         return {"reloaded": reloaded, "failed": failed}
 
-    def loaded_kv(self, mid: str = "") -> str:
-        """已加载模型实际用的 KV 精度（"" = f16）。
+    def loaded_kv(self, mid: str = "") -> str | None:
+        """已加载模型实际用的 KV 精度（"" = f16，``None`` = 日志里查不到）。
 
         Router 的 /props 不暴露 cache-type，但启动时会把它自己的加载参数逐行打进
         日志（``load:   --cache-type-k`` / 下一行 ``load:   q8_0``）。只解析最近一次
-        加载某个模型的那一段，读不到就返回 ""（按 f16 算）。
+        加载某个模型的那一段。日志被清空 / 轮转后找不到这个模型就返回 ``None``，
+        让调用方「不知道就不比」，别把未知当成 f16 去报假警告。
         """
         mid = mid or ""
         try:
             lines = self._log_path().read_text(
                 encoding="utf-8", errors="ignore").splitlines()
         except Exception:
-            return ""
+            return None
         args: list[str] = []
         for line in lines:
             pos = line.find("load:")
@@ -367,13 +368,13 @@ class EngineManager:
                 continue
             args.append(line[pos + 5:].strip())
         if not mid:
-            return ""
+            return None
         start = -1
         for i in range(len(args) - 1):
             if args[i] == "--alias" and args[i + 1] == mid:
                 start = i
         if start < 0:
-            return ""
+            return None
         kv = ""
         j = start + 2
         while j < len(args) - 1:

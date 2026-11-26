@@ -116,6 +116,12 @@ class PluginAPI:
         self._settings[key] = value
         self.settings_save()
 
+    def settings_del(self, key: str) -> None:
+        """删掉插件自己的某个配置项（老版本遗留键的迁移用）。"""
+        if key in self._settings:
+            del self._settings[key]
+            self.settings_save()
+
     def settings_save(self) -> None:
         try:
             self._settings_file.parent.mkdir(parents=True, exist_ok=True)

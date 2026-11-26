@@ -3465,6 +3465,7 @@ class ChatDialog(QDialog):
         super().__init__(parent)
         self._api = api
         self._settings = settings
+        self._purge_legacy_cfg()
         self._messages: list[dict] = []
         self._prep: PrepareWorker | None = None
         self._worker: ChatWorker | None = None
@@ -3602,6 +3603,22 @@ class ChatDialog(QDialog):
         except Exception:
             pass
         return self._settings.get(key, default)
+
+    def _purge_legacy_cfg(self) -> None:
+        """0.39.6 起上下文只存 engine/model_prefs.json：清掉插件配置里已失效的旧键。
+
+        旧版把上下文写在自己配置的 ``ctx`` / ``ctx_overrides`` 里，现在两边都不读；
+        留着只会让以后排查的人以为「这里还能改」。只在存在时删一次，落盘后不再发生。
+        """
+        for key in ("ctx", "ctx_overrides"):
+            try:
+                if self._api.settings_get(key, None) is None:
+                    continue
+                del_fn = getattr(self._api, "settings_del", None)
+                if del_fn is not None:
+                    del_fn(key)
+            except Exception:      # noqa: BLE001 —— 迁移失败不该挡住窗口
+                pass
 
     # ---------- 侧边栏宽度
     def _init_split_width(self) -> None:
