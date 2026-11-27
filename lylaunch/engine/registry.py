@@ -3,9 +3,9 @@
 把原来散落在三处的 spec（doc_core / translator / chat）合并成一份 ModelDef。
 id 沿用旧 id（= preset 段名 = 请求体 "model" 值），迁移零成本。
 
-共 12 个模型：文档识别 2（xiaomi-ocr-0 / ovis-ocr2）、翻译 2（hy-mt2 1.8B / hy-mt2-7b）、
-本地 AI 8（qwen3-4b / qwen35-4b / 1.7b / vl-8b / bonsai-25-27b / qwen35-9b-v4-distill /
-lfm25-8b-a1b / deepseek-r1-14b）。
+共 13 个模型：文档识别 2（xiaomi-ocr-0 / ovis-ocr2）、翻译 2（hy-mt2 1.8B / hy-mt2-7b）、
+本地 AI 9（qwen3-4b / qwen35-4b / 1.7b / vl-2b-thinking / vl-8b / bonsai-25-27b /
+qwen35-9b-v4-distill / lfm25-8b-a1b / deepseek-r1-14b）。
 旧 qwen2.5-0.5B 翻译模型已移除（0.5B 能力不足，中译外几乎不翻）。
 """
 from __future__ import annotations
@@ -265,6 +265,27 @@ MODELS: list[ModelDef] = [
         ram="建议 4GB 内存（纯 CPU 可跑）",
         tags=("低配友好", "CPU 可用"),
         legacy_dirs=("models/qwen3-1.7b/models",),
+    ),
+    ModelDef(
+        id="qwen3-vl-2b-thinking",
+        display="Qwen3-VL-2B-Thinking",
+        short_name="Qwen3-VL-2B",
+        file="Qwen3VL-2B-Thinking-Q4_K_M.gguf", size=1107409888,
+        mmproj="mmproj-Qwen3VL-2B-Thinking-Q8_0.gguf", mmproj_size=445053216,
+        repos=("Qwen/Qwen3-VL-2B-Thinking-GGUF",),
+        # 2B 的 KV 不比 8B 便宜多少：28 层 × 8 个 KV 头 × 128 维 → f16 约 112 KiB/token，
+        # 和 8B 一个量级（8B 是 36 层）。16K 约 1.8GB，64K 约 7GB，256K 原生窗口在 12GB 卡上别想，
+        # 所以默认 16K、天花板压到 64K，压 KV 留给用户自己开。
+        ctx=16384, ctx_max=65536, kv_kib=112, kv_tunable=True,
+        ngl=99, jinja=True, reasoning="deepseek",
+        sampling={"temperature": 0.7, "top_p": 0.8, "top_k": 20, "max_tokens": 2048},
+        caps=("vision", "chat", "thinking"),
+        license="Apache-2.0",
+        note="阿里 Qwen3-VL 的 2B Thinking 档（Apache-2.0）：原生多模态，能看图、读截图里的字，带思考链，原生 262K 上下文。优点是极轻——权重 1.1GB、带视觉投影也就 1.5GB 左右，6GB 显存就能常驻；代价是 2B 的人设稳定性与多轮连贯性明显不如 4B，而且默认就会思考，聊天首字响应偏慢。适合低配机当看图助手，或临时验证视觉链路。",
+        org="阿里 · Qwen 团队",
+        vram="约 2.5GB 显存（16K 上下文 f16 KV）；64K 约 8GB",
+        ram="建议 8GB 内存",
+        tags=("能看图", "会思考"),
     ),
     ModelDef(
         id="qwen3-vl-8b",
