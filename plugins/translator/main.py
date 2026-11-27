@@ -556,7 +556,9 @@ class ModelDownloadWorker(QThread):
     子线程不能直接碰 UI，所以进度用信号回传给 QProgressDialog。
     """
 
-    progress = Signal(int, int)      # 已下载字节 / 总字节（总字节可能为 0）
+    # object 而非 int：Qt int 只有 32 位，超过 2^31-1（2.0GB）的模型（hy-mt2-7b 4.9GB）
+    # 每次 emit 都会抛 OverflowError，进度还可能是被截断的负数。
+    progress = Signal(object, object)  # 已下载字节 / 总字节（总字节可能为 0）
     finished_ok = Signal(str)
     failed = Signal(str)
 

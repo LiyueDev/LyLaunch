@@ -141,7 +141,9 @@ class _DownloadWorker(QThread):
     """一个模型的后台下载；暂停/续传/取消全部交给 downloads 层处理。"""
 
     pct = Signal(str, int)        # model_id, 0-100
-    chunk = Signal(str, int, int)  # model_id, 已下字节, 总字节
+    # 已下载/总字节用 object 传 Python int：Qt 的 int 是 32 位，超过 2^31-1（2.0GB）
+    # 的模型（Qwen3.5-4B 2.74GB、9B 5.4GB…）每次 emit 都会抛 OverflowError。
+    chunk = Signal(str, object, object)  # model_id, 已下字节, 总字节
     ok = Signal(str)
     cancelled = Signal(str)
     failed = Signal(str, str)
