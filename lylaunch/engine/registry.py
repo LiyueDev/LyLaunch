@@ -3,8 +3,8 @@
 把原来散落在三处的 spec（doc_core / translator / chat）合并成一份 ModelDef。
 id 沿用旧 id（= preset 段名 = 请求体 "model" 值），迁移零成本。
 
-共 11 个模型：文档识别 2（xiaomi-ocr-0 / ovis-ocr2）、翻译 2（hy-mt2 1.8B / hy-mt2-7b）、
-本地 AI 7（qwen3-4b / 1.7b / vl-8b / bonsai-25-27b / qwen35-9b-v4-distill /
+共 12 个模型：文档识别 2（xiaomi-ocr-0 / ovis-ocr2）、翻译 2（hy-mt2 1.8B / hy-mt2-7b）、
+本地 AI 8（qwen3-4b / qwen35-4b / 1.7b / vl-8b / bonsai-25-27b / qwen35-9b-v4-distill /
 lfm25-8b-a1b / deepseek-r1-14b）。
 旧 qwen2.5-0.5B 翻译模型已移除（0.5B 能力不足，中译外几乎不翻）。
 """
@@ -225,6 +225,30 @@ MODELS: list[ModelDef] = [
         ram="建议 6GB 内存",
         tags=("推荐", "会思考"),
         legacy_dirs=("models/qwen3-4b/models",),
+    ),
+    ModelDef(
+        id="qwen35-4b",
+        display="Qwen3.5-4B",
+        short_name="Qwen3.5-4B",
+        file="Qwen3.5-4B-Q4_K_M.gguf", size=2740937888,
+        mmproj="mmproj-F16.gguf", mmproj_size=672423616,
+        sha256="00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
+        # ModelScope 上 unsloth 的镜像（官方 Qwen 仓库只有 safetensors，没有 GGUF）
+        repos=("unsloth/Qwen3.5-4B-GGUF",),
+        # 与 Qwen3.5-9B 同一套混合架构：32 层里 full_attention_interval=4 → 只有 8 层全注意力
+        # 吃 KV，4 个 KV 头 × K/V 各 256 维 → f16 约 32 KiB/token。
+        # 账（权重 2.55 + 视觉投影 0.64 ≈ 3.2 GiB）：f16 128K ≈ 7.2 GiB、256K ≈ 11.2 GiB（12GB 卡偏紧），
+        # 所以默认给 16K、天花板跟随原生 262K，压 KV 能换来更长的上下文。
+        ctx=16384, ctx_max=262144, kv_kib=32, kv_tunable=True,
+        ngl=99, jinja=True, reasoning="deepseek",
+        sampling={"temperature": 0.7, "top_p": 0.8, "top_k": 20, "max_tokens": 2048},
+        caps=("vision", "chat", "thinking"),
+        license="Apache-2.0",
+        note="阿里 Qwen3.5 的 4B 稠密档（Apache-2.0）：原生多模态（带视觉投影就能看图），原生 262K 上下文，同尺寸里中文对话与指令遵循最稳的一档。比 9B 少一半权重、显存只要 3.2GB 左右，适合当常驻聊天模型；复杂推理和长文档仍不如 9B。",
+        org="阿里 · Qwen 团队（GGUF 由 unsloth 量化）",
+        vram="约 3.2GB 显存（16K 上下文）；128K 约 7.2GB",
+        ram="建议 8GB 内存（128K 上下文约 10GB）",
+        tags=("能看图", "低配友好"),
     ),
     ModelDef(
         id="qwen3-1.7b",
