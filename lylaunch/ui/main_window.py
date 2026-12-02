@@ -528,6 +528,7 @@ class _OuterShadow(QWidget):
 
 class MainWindow(QWidget):
     show_requested = Signal()   # 跨线程（单实例信号）唤出窗口
+    file_open_requested = Signal(str)   # 跨线程：外部要求打开某个文件（文件关联 / --open）
 
     def __init__(self) -> None:
         super().__init__()
@@ -620,13 +621,18 @@ class MainWindow(QWidget):
         self.clipboard.changed.connect(lambda _: self.refresh_list() if not self.search_box.text() else None)
         self.clipboard.start()
 
-        # 单实例：等待"显示信号"
+        # 单实例：等待"显示信号"（可能顺带带来要打开的文件路径）
+        self.file_open_requested.connect(self.open_local_file)
         single_instance.listen_for_show(self._on_show_signal)
 
         _dbg_print("[LyLaunch] 准备构建索引（扫描本机）…", flush=True)
-        self.search_index.build()
-        _dbg_print("[LyLaunch] 索引构建完成", flush=True)
-        self.refresh_list()
+        # `--open`（双击 .md）进来的：用户此刻只想看那份文档，没必要为了
+        # 看不见的首页先把全盘扫一遍。索引推迟到主窗真的要显示时再补（见
+        # `_ensure_index`），冷启动能少等一大截。
+        self._index_built = False
+        self._defer_index = os.environ.get("LYLAUNCH_DEFER_INDEX") == "1"
+        if not self._defer_index:
+            self._build_index()
         _dbg_print("[LyLaunch] 首屏渲染完成", flush=True)
         # 主窗口是 QWidget，而 theme.py 那套 DIALOG_QSS 全是 QDialog 选择器，
         # 一条都匹配不到 → 字体一路落到平台默认的 MS Shell Dlg，Qt 再把它拆成
@@ -638,6 +644,21 @@ class MainWindow(QWidget):
         _dbg_print("[LyLaunch] MainWindow.__init__ 结束", flush=True)
 
     # ---------- 窗口初始化 ----------
+    def _build_index(self) -> None:
+        """扫一次本机并刷首页；只做一次（插件改索引后会自己 `search_index.build()`）。"""
+        self.search_index.build()
+        self._index_built = True
+        self.refresh_list()
+
+    def _ensure_index(self) -> None:
+        """索引没建过就补上。延迟模式下可能被 show_window / 空闲定时器重复叫到。"""
+        if getattr(self, "_index_built", True):
+            return
+        try:
+            self._build_index()
+        except Exception as exc:
+            print(f"[LyLaunch] 索引构建失败：{exc}", flush=True)
+
     def _setup_window(self) -> None:
         self.setWindowTitle("LyLaunch")
         # 皮肤（2026-11-23）：solid=原来的白→淡蓝渐变，glass=系统 Acrylic 毛玻璃。
@@ -1432,6 +1453,8 @@ class MainWindow(QWidget):
         `background:transparent`，样式表会被子窗口继承 → 原生 QMessageBox 会变成
         黑底黑字（0.37 修）。
         """
+        if getattr(self, "_hotkey_quiet", False):
+            return
         if not ok and not getattr(self, "_warned_show_key", False):
             self._warned_show_key = True
             _t.show_warning(
@@ -1683,6 +1706,7 @@ class MainWindow(QWidget):
         _dbg_print(f"[LyLaunch] show_window 调用来源: {caller}", flush=True)
         self._suppress_hide = True
         self._hide_guard.start(300)
+        self._ensure_index()      # 延迟模式下第一次唤出才扫盘（见 __init__）
         self._center()
         _dbg_print("[LyLaunch] G1: _center 完成", flush=True)
         self.show()
@@ -1751,10 +1775,72 @@ class MainWindow(QWidget):
             self._apply_payload_view()
         self.refresh_list()
 
-    def _on_show_signal(self) -> None:
+    def _on_show_signal(self, pending=None) -> None:
         # 由单实例监听线程（非 GUI 线程）调用，发信号切回主线程
         _dbg_print("[LyLaunch] _on_show_signal 触发（单实例显示信号）", flush=True)
+        paths = [p for p in (pending or []) if p]
+        if paths:
+            # 双击文件唤起：只把文件交给插件，**不**把启动器浮窗顶到前面。
+            for one in paths:
+                self.file_open_requested.emit(one)
+            return
         self.show_requested.emit()
+
+    # ---------- 外部打开（文件关联 / --open） ----------
+    # 扩展名 → 插件 Id。现在只做 .md；以后加 .markdown / .mdx 或别的格式，
+    # 在这里登记一行即可（插件侧自己判断能不能打开）。
+    _OPEN_ROUTES = {".md": "md_viewer"}
+
+    def open_local_file(self, path: str) -> bool:
+        """按扩展名把文件交给对应插件打开，返回是否交出去了。
+
+        只跑在主线程（`file_open_requested` 是队列连接，跨线程安全）。
+        ⚠️ 失败时**不要** `os.startfile` 同一个文件：.md 的关联指向本程序，
+        那样会无限拉起自己。
+        """
+        p = (path or "").strip().strip('"')
+        if not p or not os.path.isfile(p):
+            self._open_failed(f"文件不存在或不可访问：\n{p or '（空路径）'}")
+            return False
+        ext = os.path.splitext(p)[1].lower()
+        plugin_id = self._OPEN_ROUTES.get(ext)
+        if not plugin_id:
+            self._open_failed(f"还不支持直接打开 {ext or '这种'} 文件：\n{p}")
+            return False
+        ok = False
+        try:
+            ok = bool(self.plugins.execute(plugin_id, p))
+        except Exception as exc:      # 插件管理器自己会兜底，这里再兜一层
+            _dbg_print(f"[LyLaunch] 插件 {plugin_id} 执行异常：{exc}", flush=True)
+        if not ok:
+            self._open_failed("「Markdown 阅读器」插件没有启用或加载失败。\n"
+                              "到「设置 → 插件」里启用它，再双击试试。")
+            return False
+        return True
+
+    def _open_failed(self, text: str) -> None:
+        _dbg_print(f"[LyLaunch] 打开文件失败：{text}", flush=True)
+        try:
+            _t.show_warning(self, "打开文件失败", text)
+        except Exception:
+            pass
+
+    def warm_up_hidden_start(self) -> None:
+        """`--open` 模式专用：主窗不显示，但热键/拖拽都依赖原生句柄。
+
+        `winId()` 会强制建出 HWND（不显示窗口），随后按正常流程注册热键；
+        否则用户双击文件进来后按 Alt+Space 毫无反应，只能先去点托盘。
+        """
+        self.winId()
+        # 走 --open 进来时，主窗并不显示：热键被别的实例/程序占着也别弹窗打断
+        # 用户"双击文件看文档"这件事，静默失败即可（下次正常唤出会再试）。
+        self._hotkey_quiet = True
+        self._register_hotkey()
+        # 文档已经显示出来了，再慢慢把首页索引补上；这样用户随后按热键唤出
+        # 主浮窗时不会面对一个空列表。1.2s 足够让阅读窗口先画完首屏。
+        if not getattr(self, "_index_built", True):
+            from PySide6.QtCore import QTimer
+            QTimer.singleShot(1200, self._ensure_index)
 
     def _center(self) -> None:
         screen = self.screen().availableGeometry()

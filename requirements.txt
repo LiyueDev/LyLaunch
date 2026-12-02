@@ -28,3 +28,8 @@ requests>=2.31
 # 以前是 rapidocr 的传递依赖，等于靠别人捎带 —— 单独列出来，别让功能跟着别人的依赖走。
 Pillow>=10.0
 
+# Markdown 阅读器插件（md_viewer）：CommonMark 解析。纯 Python，无二进制；
+# 插件是运行时 exec_module 加载的，PyInstaller 静态分析扫不到，spec 里必须
+# collect_all('markdown_it') + collect_all('mdurl')，否则装机版会报 No module named。
+markdown-it-py>=4.2
+

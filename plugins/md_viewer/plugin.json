@@ -1,0 +1,33 @@
+{
+  "Id": "md_viewer",
+  "Name": "Markdown 阅读器",
+  "Version": "0.1.0",
+  "Author": "LiyueDev",
+  "Description": "双击 .md 就能看排版好的文档，也能直接改：UTF-8/GBK 自动识别、原样回写、阅读/编辑/分栏三态",
+  "Icon": "",
+  "Main": "main.py",
+  "EntryClass": "Plugin",
+  "Keywords": [
+    "markdown",
+    "md",
+    "笔记",
+    "文档",
+    "阅读",
+    "编辑器",
+    "mdviewer"
+  ],
+  "Permissions": [
+    "config",
+    "notification",
+    "clipboard"
+  ],
+  "Hotkey": "",
+  "Config": {
+    "recent": [],
+    "mode": "read",
+    "geometry": "",
+    "geo_version": 1,
+    "assoc_enabled": true,
+    "assoc_backup": {}
+  }
+}

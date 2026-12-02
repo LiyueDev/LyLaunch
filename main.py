@@ -147,6 +147,25 @@ def _install_tooltip_blocker(app: QApplication) -> None:
     app.installEventFilter(_TOOLTIP_BLOCKER)
 
 
+_OPEN_FLAGS = ("--open", "-open")
+
+
+def _parse_open_path(argv: list[str]) -> str:
+    """从命令行取「打开这个文件」的路径：`--open <路径>` 或 `--open=<路径>`。
+
+    文件关联写的就是 `"LyLaunch.exe" --open "%1"`（见 md_viewer 插件）。
+    不支持时返回空串 —— 空串也要能区分「参数给了但没值」和「压根没这个参数」，
+    这里统一当没给，主程序照常显示浮窗。
+    """
+    for i, arg in enumerate(argv):
+        if arg in _OPEN_FLAGS and i + 1 < len(argv):
+            return argv[i + 1]
+        for flag in _OPEN_FLAGS:
+            if arg.startswith(flag + "="):
+                return arg[len(flag) + 1:]
+    return ""
+
+
 def _reconcile_ext_engine(ext_mgr) -> bool:
     """启动时校正外部引擎开关：上一轮留下的 ``ext_engine=true`` 并不代表现在在跑。
 
@@ -176,12 +195,21 @@ def main() -> int:
     _install_qt_noise_filter()
 
     # ① 单实例：已有实例在跑，通知它把窗口唤出来，自己退出
+    open_path = _parse_open_path(sys.argv[1:])
     if not single_instance.is_first_instance():
-        _dbg_print("[LyLaunch] 检测到已有实例在运行，已发送唤出信号，本进程退出。")
-        single_instance.signal_existing_instance()
+        if open_path:
+            # 带文件的请求：落一个请求文件再唤醒（事件本身传不了字符串）
+            single_instance.send_open_request(open_path)
+            _dbg_print("[LyLaunch] 已有实例在运行，已转交打开请求。")
+        else:
+            single_instance.signal_existing_instance()
+            _dbg_print("[LyLaunch] 检测到已有实例在运行，已发送唤出信号，本进程退出。")
         return 0
 
     _dbg_print("[LyLaunch] 首次启动，正在创建窗口…", flush=True)
+    if open_path:
+        # 带文件启动：首页索引推迟到文档显示之后再扫（构造期扫盘纯属让用户干等）
+        os.environ["LYLAUNCH_DEFER_INDEX"] = "1"
     app = _SafeQApplication(sys.argv)
     app.setApplicationName("LyLaunch")
     _install_tooltip_blocker(app)   # 全程序禁用 hover 解释气泡
@@ -275,8 +303,27 @@ def main() -> int:
     _dbg_print("[LyLaunch] 托盘已设置。", flush=True)
 
     _dbg_print("[LyLaunch] 调用 show_window()…", flush=True)
-    window.show_window()  # 首次启动直接显示浮窗（带居中 + 激活 + 隐藏保护）
-    _dbg_print("[LyLaunch] show_window() 返回。", flush=True)
+    # 由文件关联 / `--open` 拉起的：只开阅读窗口，不弹主浮窗。
+    # 先把这次要打开的文件收集齐 —— 包括启动期间别的实例塞进来的请求。
+    pending = [p for p in single_instance.take_open_requests() if p]
+    if open_path:
+        pending.insert(0, open_path)
+    for one in pending:
+        try:
+            window.open_local_file(one)
+        except Exception as exc:      # 单个文件打不开不能拖住整个启动
+            _dbg_print(f"[LyLaunch] 打开 {one} 失败：{exc}", flush=True)
+
+    if pending:
+        # 主窗保持隐藏，但热键要能唤出：注册依赖 HWND，先建句柄。
+        try:
+            window.warm_up_hidden_start()
+        except Exception:
+            pass
+        _dbg_print(f"[LyLaunch] 以打开文件模式启动，已交给插件：{len(pending)} 个。", flush=True)
+    else:
+        window.show_window()  # 首次启动直接显示浮窗（带居中 + 激活 + 隐藏保护）
+        _dbg_print("[LyLaunch] show_window() 返回。", flush=True)
 
     _dbg_print(f"[LyLaunch] 窗口已显示，进入主循环。按 "
           f"{getattr(window, '_hotkey_display', 'Alt+Space')} 唤出/隐藏；托盘可右键退出。")
